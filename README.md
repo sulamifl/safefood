@@ -63,7 +63,9 @@ A user completes three steps:
    - a **risk level** (`high` / `medium`) derived from whether the match appears in the main ingredient list or only in a "may contain / traces" statement;
    - **links to authoritative allergy references** (FARE, Mayo Clinic, Anaphylaxis UK) so the user can verify the information.
 
-The landing page additionally provides a feature overview, a three-step explainer, an accessible upload form with drag-and-drop and keyboard support, and result panels that are announced to screen readers through `aria-live`.
+If anything prevents a reliable reading — a damaged image, a file above the 10 MB limit, an unreadable label, an OCR download failure or a timeout — the app shows a clear **"no result was produced"** message and never falls back to a green *Safe* verdict. A **Cancel** button stops the scan at any stage and releases the OCR worker.
+
+The landing page additionally provides a feature overview, a three-step explainer, an accessible upload form with drag-and-drop and keyboard support, staged progress messages with an elapsed timer, and result panels that are announced to screen readers through `aria-live`.
 
 ---
 
@@ -77,7 +79,10 @@ The landing page additionally provides a feature overview, a three-step explaine
 | **Text normalisation** | Lower-casing, Unicode-aware punctuation stripping (Latin + Cyrillic), whitespace collapsing |
 | **Allergen matching** | Knowledge base of 8 allergen families with **multilingual synonyms** and a **cross-reactivity map** |
 | **Risk assessment** | Rule-based heuristic that distinguishes direct ingredients from "traces / may contain" warnings |
-| **Result UX** | Live progress state, extracted-text preview, colour-coded safe/warning cards, matched-ingredient chips, risk badge, source links, `role="alert"` + `aria-live="polite"` |
+| **Result UX** | Staged progress messages with elapsed seconds, extracted-text preview, only the actual verdict card after a scan, matched-ingredient chips, risk badge, source links, `role="alert"` + `aria-live="polite"` |
+| **Failure handling** | Fail-safe error cards for damaged images, oversize files, empty OCR output, blocked/missing OCR assets and timeouts (20 s image prep, 60 s OCR initialisation, 90 s recognition). Every failure explicitly states that no scan result was produced |
+| **Cancellation** | Cancel button aborts image decoding or OCR, terminates the worker, clears partial state and reports the scan as cancelled |
+| **Input validation** | Real 10 MB limit, empty-file check, image MIME-type check, and image decoding validation with an on-screen explanation |
 | **Responsive design** | Mobile-first layout, sticky header, collapsible mobile navigation, works on small screens |
 | **Privacy** | No backend, no database, no analytics, no cookies, no account; all computation is local |
 | **SEO / Metadata** | Next.js Metadata API (title + description), semantic HTML landmarks, favicon |
@@ -90,6 +95,7 @@ The landing page additionally provides a feature overview, a three-step explaine
 | Next.js application (`app/`) | **Implemented and buildable** — this is the deliverable application |
 | Allergen matching engine | **Implemented** (client-side, deterministic, auditable) |
 | OCR pipeline | **Implemented** (Tesseract.js, `eng` + `rus`) |
+| Fail-safe errors, timeouts and scan cancellation | **Implemented** — failures never produce a "Safe" verdict |
 | Vue 3 / Nuxt-style component set (`planner/frontend/`) | **Design prototype only** — kept as an early UI exploration; not part of the production build (see note in [Repository Structure](#9-repository-structure)) |
 
 ---
@@ -126,6 +132,8 @@ flowchart LR
 
 **Request flow.** There is no network request carrying user data. The only outbound traffic is the one-time download of Tesseract.js worker, WebAssembly core and `eng`/`rus` language data (served from a CDN by default, cacheable and self-hostable).
 
+**Fail-safe by default.** The scan is a guarded pipeline with deadlines and a cancellation signal. A damaged image, empty OCR output, missing OCR assets, a stalled download or a user cancellation produces an explicit status message and **no verdict**. Only a successfully recognised, non-empty label can produce *Safe* or *Warning*, so an infrastructure failure can never be mistaken for a safety check.
+
 ---
 
 ## 5. How Allergen Detection Works
@@ -142,17 +150,22 @@ const intercept = 128 * (1 - contrast);
 data[i] = data[i] * contrast + intercept; // applied to R, G and B
 ```
 
-The canvas is then exported as a JPEG data URL (`quality = 0.9`) and passed to the OCR worker. This slightly improves character segmentation on low-contrast packaging photographs.
+The canvas is then exported as a JPEG data URL (`quality = 0.9`) and passed to the OCR worker. This slightly improves character segmentation on low-contrast packaging photographs. Image loading is guarded by `img.onerror` and a 20-second deadline, so a corrupted or unusually large file produces an explicit error instead of hanging.
 
 ### Step 2 — OCR
 
 ```ts
-const worker = await createWorker(['eng', 'rus']);
-const { data: { text } } = await worker.recognize(processedImage);
-await worker.terminate();
+const worker = await withTimeout(createWorker(['eng', 'rus']), 60_000, 'OCR_INIT_TIMEOUT');
+const { data: { text } } = await withTimeout(
+  worker.recognize(processedImage),
+  90_000,
+  'OCR_TIMEOUT',
+);
 ```
 
-Tesseract.js compiles Tesseract (the same engine used in many desktop OCR tools) to WebAssembly and runs it in a Web Worker, so the UI thread stays responsive. The worker is created per scan and terminated afterwards to release memory.
+Tesseract.js compiles Tesseract (the same engine used in many desktop OCR tools) to WebAssembly and runs it in a Web Worker, so the UI thread stays responsive. The worker is created per scan and terminated in a `finally` block, on timeout, or immediately when the user presses **Cancel**. An `AbortController` stops image decoding, and a run identifier prevents a cancelled or timed-out scan from writing a late result into the UI.
+
+The UI communicates the stage (*Preparing image → Loading OCR engine → Reading text → Checking allergens*) and elapsed time, so a slow first download does not look like a frozen page.
 
 ### Step 3 — Normalisation (`standardizeText`)
 
@@ -323,7 +336,7 @@ safefood/
 | `Features`, `HowItWorks` | Static content sections driven by typed constant arrays |
 | `preprocessImage`, `standardizeText` | Image and text preprocessing utilities |
 | `ALLERGEN_REGISTRY`, `CROSS_ALLERGY_MAP`, `DATA_SOURCES` | Knowledge base and reference sources |
-| `UploadDemo` | Form state, OCR lifecycle, matching, risk classification and result rendering |
+| `UploadDemo` | Form state, file validation, guarded OCR lifecycle (deadlines, cancellation, worker cleanup), matching, risk classification, fail-safe notices and result rendering |
 | `Footer` | Branding, medical disclaimer, dynamic copyright year |
 
 ---
@@ -513,6 +526,9 @@ pm2 restart safefood
 
 - [ ] The landing page renders on mobile and desktop; the mobile menu opens and closes.
 - [ ] A scan completes in the browser and shows recognised text plus a verdict.
+- [ ] Uploading a corrupted file shows an error card and **no** "Looks Safe!" verdict.
+- [ ] Pressing **Cancel** during a scan stops it, restores the Scan button and produces no verdict.
+- [ ] With the OCR CDN blocked, the page shows a clear OCR-load error after the timeout instead of a safe result.
 - [ ] The OCR assets (Tesseract worker/WASM and `eng`/`rus` trained data) are reachable from the user's region. If a CDN is blocked or slow, self-host them with Tesseract.js `workerPath`, `corePath` and `langPath` options — this is strongly recommended for deployments in mainland China.
 - [ ] HTTPS is enabled (required for future camera access and good practice for health-adjacent tools).
 - [ ] Response headers include a Content-Security-Policy that allows the OCR asset origin.
@@ -534,6 +550,7 @@ Because every scan happens on the user's device, the server only serves static a
 | Allergen synonyms | `ALLERGEN_REGISTRY` | 8 families | Extend with new terms or languages |
 | Cross-reactivity rules | `CROSS_ALLERGY_MAP` | 3 mappings | Add clinically reviewed mappings |
 | Contrast factor | `preprocessImage` (`contrast = 1.2`) | +20 % | Tune for different lighting conditions |
+| Scan timeouts | `IMAGE_PREP_TIMEOUT_MS`, `OCR_INIT_TIMEOUT_MS`, `OCR_RECOGNIZE_TIMEOUT_MS` | 20 s / 60 s / 90 s | Increase for slow devices or strict networks; the UI reports a clear error when a limit is reached |
 | Reference sources | `DATA_SOURCES` | FARE, Mayo Clinic, Anaphylaxis UK | Point to local-language authorities |
 
 ---
@@ -542,7 +559,11 @@ Because every scan happens on the user's device, the server only serves static a
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| "Processing Image…" never finishes | Tesseract.js worker/WASM/language data could not be downloaded | Check the browser console and network tab; ensure the CDN is reachable, disable aggressive ad-blockers, or self-host the assets |
+| "Processing your image…" seems stuck | The first OCR download is slow, or the CDN is unreachable | Wait for the staged status; after the timeout the page shows an explicit error. Check the network tab, disable aggressive ad-blockers, or self-host the assets |
+| "We could not open this image" | The file is damaged or is not a decodable image | Choose another JPG, PNG or WebP photo. No verdict is shown for an unreadable file |
+| "This image is too large" | The file exceeds the enforced 10 MB limit | Resize or re-export the photo, then upload again |
+| "No readable text found" | OCR ran but detected too little text to analyse | Move closer, avoid glare, crop to the ingredient block and try again. No verdict is shown |
+| "Scan cancelled" | The user pressed Cancel or navigated away from the scan | Expected behaviour; start a new scan when ready |
 | First scan very slow | Language data (~several MB) is downloaded and compiled once | Expected; subsequent scans use the browser cache |
 | Poor recognition | Blurry, angled, reflective or very small label text | Use a straight, well-lit, high-resolution photo; crop to the ingredient block; increase the contrast factor |
 | Cyrillic or Latin text misread | OCR confusion between similar glyphs | Preprocessing already helps; a server-side OCR or vision model is on the roadmap |
@@ -564,13 +585,14 @@ SafeFood is an academic MVP. Its limitations are documented openly because they 
 3. **Small curated knowledge base** — 8 allergen families, not the full regulatory list of allergens in every jurisdiction (e.g. the EU-14, US FALCPA, China's GB 7718).
 4. **No barcode lookup** — the product must be photographed; packaged goods with an EAN/UPC could be resolved via Open Food Facts.
 5. **No persisted user profile** — allergens must be re-entered on each visit (a deliberate privacy trade-off).
-6. **No automated test suite yet** — verification is currently manual.
-7. **OCR failure handling** — a failed OCR run falls back to a neutral result, and a blocked or stalled download of the OCR worker can leave the progress state unresolved. A dedicated timeout and error state is required before production use (see roadmap).
+6. **No automated test suite yet** — failure paths and the matcher are verified manually.
+7. **Fixed timeouts** — 20 s for image preparation, 60 s for OCR initialisation and 90 s for recognition. Very slow devices or restrictive networks may need a retry, and the values are not user-configurable yet.
 8. **Prototype folder is not wired into the build** — `planner/` is a design artefact.
 
 **Roadmap**
 
-- [ ] Add a dedicated `error` state and an OCR timeout so a failed scan can never be interpreted as "safe" or leave the UI spinning.
+- [ ] Make OCR timeouts configurable and add a one-click retry inside the error card.
+- [ ] Add automated tests for the fail-safe paths (corrupt image, oversize file, empty OCR, timeout, cancellation).
 - [ ] Move OCR to a server action / background service (or add a vision-language model) for difficult photos.
 - [ ] Barcode scanning + Open Food Facts integration as a faster, more reliable path.
 - [ ] Local persistence of the allergen profile (`localStorage`, opt-in) and shareable profiles.
@@ -596,6 +618,7 @@ This project demonstrates the following competencies, each traceable to code in 
 | **Product thinking** | Narrow scope, no-account onboarding, transparent extracted text, linked authoritative sources |
 | **Accessibility (a11y)** | Landmarks, labelled inputs, keyboard-operable drop zone, visible focus rings, `aria-live`, `role="alert"` |
 | **Privacy-by-design** | Zero-upload architecture, no tracking, no secrets, minimal data collection |
+| **Fail-safe design** | Explicit error states, deadlines, abort signals, worker cleanup and no verdict on failure — health-adjacent UX that never guesses |
 | **Software quality** | ESLint 9 flat config, strict TypeScript, typed result unions, dependency lockfile |
 | **Design iteration** | Vue 3 prototype in `planner/` documenting the evolution of the component structure |
 | **Deployment engineering** | Vercel-ready project, multi-stage Dockerfile, documented PM2/Nginx/HTTPS production setup |

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, ChangeEvent } from 'react';
+import React, { useState, useRef, useEffect, ChangeEvent } from 'react';
 
 // ─── Icons ────────────────────────────────────────────────────────────────────
 
@@ -64,6 +64,15 @@ function IconX({ className = '' }: { className?: string }) {
   return (
     <svg className={className} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" aria-hidden="true">
       <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+    </svg>
+  );
+}
+
+function Spinner({ className = '' }: { className?: string }) {
+  return (
+    <svg className={`animate-spin ${className}`} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
     </svg>
   );
 }
@@ -344,45 +353,265 @@ function standardizeText(text: string): string {
     .trim();
 }
 
+// ─── Scan safety limits ──────────────────────────────────────────────────────
+
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+const IMAGE_PREP_TIMEOUT_MS = 20_000;
+const OCR_INIT_TIMEOUT_MS = 60_000;
+const OCR_RECOGNIZE_TIMEOUT_MS = 90_000;
+
+type ScanFailureCode =
+  | 'IMAGE_DECODE'
+  | 'IMAGE_TIMEOUT'
+  | 'OCR_INIT_FAILED'
+  | 'OCR_INIT_TIMEOUT'
+  | 'OCR_FAILED'
+  | 'OCR_TIMEOUT';
+
+type ScanStage = 'idle' | 'preparing' | 'loading-ocr' | 'recognizing' | 'analyzing';
+
+interface ScanNotice {
+  kind: 'error' | 'info';
+  title: string;
+  message: string;
+}
+
+class ScanFailure extends Error {
+  code: ScanFailureCode;
+
+  constructor(code: ScanFailureCode) {
+    super(code);
+    this.name = 'ScanFailure';
+    this.code = code;
+  }
+}
+
+class ScanCancelled extends Error {
+  constructor() {
+    super('Scan cancelled');
+    this.name = 'AbortError';
+  }
+}
+
+type OcrWorker = Awaited<ReturnType<typeof createWorker>>;
+
+async function terminateWorkerQuietly(worker: OcrWorker) {
+  try {
+    await worker.terminate();
+  } catch {
+    // The worker may already have been terminated by a cancellation or timeout.
+  }
+}
+
+/**
+ * Rejects if a library call hangs (for example while downloading OCR language
+ * data or reading a very large image) so the UI can show a clear error instead
+ * of an endless spinner.
+ */
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, code: ScanFailureCode): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new ScanFailure(code)), timeoutMs);
+
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function validateImageFile(file: File): ScanNotice | null {
+  if (file.size === 0) {
+    return {
+      kind: 'error',
+      title: 'This file is empty',
+      message: 'The selected file contains no data. Please choose a different JPG, PNG or WebP photo. No scan result was produced.',
+    };
+  }
+
+  if (file.type && !file.type.startsWith('image/')) {
+    return {
+      kind: 'error',
+      title: 'This file is not an image',
+      message: 'Please choose a JPG, PNG or WebP photo of the ingredient label. No scan result was produced.',
+    };
+  }
+
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return {
+      kind: 'error',
+      title: 'This image is too large',
+      message: 'Please choose a photo smaller than 10 MB. Large images are hard to process on a phone. No scan result was produced.',
+    };
+  }
+
+  return null;
+}
+
+function describeFailure(error: unknown): ScanNotice {
+  if (error instanceof ScanFailure) {
+    switch (error.code) {
+      case 'IMAGE_DECODE':
+        return {
+          kind: 'error',
+          title: 'We could not open this image',
+          message: 'The file appears to be damaged or is not a supported image. Please choose another JPG, PNG or WebP photo. No scan result was produced.',
+        };
+      case 'IMAGE_TIMEOUT':
+        return {
+          kind: 'error',
+          title: 'This image is taking too long to process',
+          message: 'The photo may be very large or damaged. Try a smaller image with good lighting. No scan result was produced.',
+        };
+      case 'OCR_INIT_FAILED':
+        return {
+          kind: 'error',
+          title: 'The text recognition engine could not load',
+          message: 'The OCR files were blocked or are unavailable. Check your internet connection and try again. No scan result was produced.',
+        };
+      case 'OCR_INIT_TIMEOUT':
+        return {
+          kind: 'error',
+          title: 'The text recognition engine is taking too long to load',
+          message: 'Its language data could not be downloaded in time. Check your internet connection and try again. No scan result was produced.',
+        };
+      case 'OCR_FAILED':
+        return {
+          kind: 'error',
+          title: 'We could not read this label',
+          message: 'The OCR engine could not process this image. It may be damaged, blurry, or the recognition failed. No result was produced, so please try another photo.',
+        };
+      case 'OCR_TIMEOUT':
+        return {
+          kind: 'error',
+          title: 'Reading the label took too long',
+          message: 'Text recognition did not finish in time. Try a sharper, smaller photo, or try again. No scan result was produced.',
+        };
+    }
+  }
+
+  return {
+    kind: 'error',
+    title: 'The scan could not be completed',
+    message: 'Something unexpected interrupted the scan. No result was produced, so please do not treat this as a safety check. Try again or use another photo.',
+  };
+}
+
 /**
  * Basic image preprocessing using Canvas API to improve OCR accuracy.
- * Adjusts contrast and converts to grayscale-like visibility.
+ * Adjusts contrast before OCR. Rejects with a user-facing error code when the
+ * file cannot be decoded, so a corrupted image can never leave the UI hanging
+ * or be mistaken for a successful scan.
  */
-async function preprocessImage(file: File): Promise<string> {
-  return new Promise((resolve) => {
+function preprocessImage(file: File, signal: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(URL.createObjectURL(file));
-          return;
-        }
+    let image: HTMLImageElement | null = null;
+    let settled = false;
 
-        canvas.width = img.width;
-        canvas.height = img.height;
-        ctx.drawImage(img, 0, 0);
-
-        // Simple contrast enhancement
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const data = imageData.data;
-        const contrast = 1.2; // Increase contrast by 20%
-        const intercept = 128 * (1 - contrast);
-
-        for (let i = 0; i < data.length; i += 4) {
-          data[i] = data[i] * contrast + intercept;     // R
-          data[i + 1] = data[i + 1] * contrast + intercept; // G
-          data[i + 2] = data[i + 2] * contrast + intercept; // B
-        }
-
-        ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL('image/jpeg', 0.9));
-      };
-      img.src = e.target?.result as string;
+    const cleanup = () => {
+      signal.removeEventListener('abort', handleAbort);
+      reader.onload = null;
+      reader.onerror = null;
+      reader.onabort = null;
+      if (image) {
+        image.onload = null;
+        image.onerror = null;
+      }
     };
-    reader.readAsDataURL(file);
+
+    const succeed = (dataUrl: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(dataUrl);
+    };
+
+    const fail = (code: ScanFailureCode) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ScanFailure(code));
+    };
+
+    function handleAbort() {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        reader.abort();
+      } catch {
+        // Ignore a reader that has already finished.
+      }
+      reject(new ScanCancelled());
+    }
+
+    signal.addEventListener('abort', handleAbort, { once: true });
+    if (signal.aborted) {
+      handleAbort();
+      return;
+    }
+
+    reader.onerror = () => fail('IMAGE_DECODE');
+    reader.onabort = () => fail('IMAGE_DECODE');
+    reader.onload = (event) => {
+      const result = event.target?.result;
+      if (typeof result !== 'string') {
+        fail('IMAGE_DECODE');
+        return;
+      }
+
+      image = new Image();
+      image.onerror = () => fail('IMAGE_DECODE');
+      image.onload = () => {
+        try {
+          if (!image || image.width === 0 || image.height === 0) {
+            fail('IMAGE_DECODE');
+            return;
+          }
+
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            fail('IMAGE_DECODE');
+            return;
+          }
+
+          canvas.width = image.width;
+          canvas.height = image.height;
+          ctx.drawImage(image, 0, 0);
+
+          // Simple contrast enhancement
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const data = imageData.data;
+          const contrast = 1.2; // Increase contrast by 20%
+          const intercept = 128 * (1 - contrast);
+
+          for (let i = 0; i < data.length; i += 4) {
+            data[i] = data[i] * contrast + intercept;     // R
+            data[i + 1] = data[i + 1] * contrast + intercept; // G
+            data[i + 2] = data[i + 2] * contrast + intercept; // B
+          }
+
+          ctx.putImageData(imageData, 0, 0);
+          succeed(canvas.toDataURL('image/jpeg', 0.9));
+        } catch {
+          fail('IMAGE_DECODE');
+        }
+      };
+      image.src = result;
+    };
+
+    try {
+      reader.readAsDataURL(file);
+    } catch {
+      fail('IMAGE_DECODE');
+    }
   });
 }
 
@@ -401,6 +630,87 @@ interface ScanResultExtended {
 
 type ScanResult = ScanResultExtended | null;
 
+const SCAN_STAGE_INFO: Record<Exclude<ScanStage, 'idle'>, { title: string; detail: string }> = {
+  preparing: {
+    title: 'Processing your image...',
+    detail: 'Checking the photo and improving its contrast so the label is easier to read.',
+  },
+  'loading-ocr': {
+    title: 'Loading the text recognition engine...',
+    detail: 'The first scan downloads language data once. Later scans are faster. This runs in your browser.',
+  },
+  recognizing: {
+    title: 'Processing your image...',
+    detail: 'Reading the ingredient text locally on your device. Your photo is never uploaded.',
+  },
+  analyzing: {
+    title: 'Checking your allergens...',
+    detail: 'Comparing the recognised ingredients with the allergens you entered.',
+  },
+};
+
+function ScanProgressCard({ stage, elapsed }: { stage: ScanStage; elapsed: number }) {
+  const info = stage === 'idle' ? SCAN_STAGE_INFO.preparing : SCAN_STAGE_INFO[stage];
+
+  return (
+    <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3" role="status" aria-live="polite">
+      <div className="flex items-center gap-2">
+        <Spinner className="w-4 h-4 text-green-600" />
+        <p className="text-sm font-medium text-green-900">{info.title}</p>
+        <span className="ml-auto text-[11px] font-medium tabular-nums text-green-600">{elapsed}s</span>
+      </div>
+      <p className="mt-1 text-xs text-green-700 leading-relaxed">{info.detail}</p>
+      <p className="mt-1 text-[11px] text-green-600">Your image is processed locally and is never uploaded.</p>
+    </div>
+  );
+}
+
+function ScanNoticeCard({ notice, onDismiss }: { notice: ScanNotice; onDismiss: () => void }) {
+  const isError = notice.kind === 'error';
+
+  return (
+    <div
+      role={isError ? 'alert' : 'status'}
+      aria-live="polite"
+      className={`rounded-lg border p-5 flex items-start gap-4 ${
+        isError ? 'border-red-300 bg-red-50' : 'border-amber-300 bg-amber-50'
+      }`}
+    >
+      <div
+        className={`w-10 h-10 flex-shrink-0 flex items-center justify-center rounded-lg border ${
+          isError ? 'bg-red-100 border-red-200' : 'bg-amber-100 border-amber-200'
+        }`}
+      >
+        {isError ? (
+          <IconWarning className="w-5 h-5 text-red-700" />
+        ) : (
+          <IconBell className="w-5 h-5 text-amber-700" />
+        )}
+      </div>
+      <div className="flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <p className={`text-sm font-semibold ${isError ? 'text-red-900' : 'text-amber-900'}`}>
+            {notice.title}
+          </p>
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dismiss message"
+            className={`p-1 -m-1 rounded opacity-70 hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 ${
+              isError ? 'text-red-700 focus-visible:ring-red-500' : 'text-amber-700 focus-visible:ring-amber-500'
+            }`}
+          >
+            <IconX className="w-4 h-4" />
+          </button>
+        </div>
+        <p className={`mt-1 text-xs leading-relaxed ${isError ? 'text-red-700' : 'text-amber-800'}`}>
+          {notice.message}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function UploadDemo() {
   const [allergens, setAllergens] = useState('');
   const [fileName, setFileName] = useState('');
@@ -409,42 +719,180 @@ function UploadDemo() {
   const [isScanning, setIsScanning] = useState(false);
   const [extractedIngredients, setExtractedIngredients] = useState('');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [notice, setNotice] = useState<ScanNotice | null>(null);
+  const [stage, setStage] = useState<ScanStage>('idle');
+  const [elapsed, setElapsed] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const workerRef = useRef<OcrWorker | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const runIdRef = useRef(0);
+
+  useEffect(() => {
+    if (!isScanning) return;
+
+    const timer = window.setInterval(() => {
+      setElapsed((seconds) => seconds + 1);
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [isScanning]);
+
+  // Release the OCR worker if the component is unmounted mid-scan.
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      const worker = workerRef.current;
+      workerRef.current = null;
+      if (worker) void terminateWorkerQuietly(worker);
+    };
+  }, []);
 
   const handleFile = (file: File) => {
+    if (isScanning) return;
+
+    const problem = validateImageFile(file);
+    if (problem) {
+      setUploadedFile(null);
+      setFileName('');
+      setResult(null);
+      setExtractedIngredients('');
+      setNotice(problem);
+      return;
+    }
+
     setFileName(file.name);
     setUploadedFile(file);
     setResult(null);
     setExtractedIngredients('');
+    setNotice(null);
   };
 
   const onFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (f) handleFile(f);
+    e.target.value = '';
   };
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
+    if (isScanning) return;
     const f = e.dataTransfer.files?.[0];
     if (f) handleFile(f);
   };
 
-  const handleScan = async () => {
-    if (!allergens.trim() || !uploadedFile) return;
-    setIsScanning(true);
+  const handleAllergensChange = (value: string) => {
+    setAllergens(value);
+    // An old verdict must never be shown for a changed allergen list.
     setResult(null);
+  };
+
+  const handleCancel = () => {
+    if (!isScanning) return;
+
+    const worker = workerRef.current;
+    workerRef.current = null;
+    runIdRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+
+    if (worker) void terminateWorkerQuietly(worker);
+
+    setIsScanning(false);
+    setStage('idle');
+    setElapsed(0);
+    setResult(null);
+    setExtractedIngredients('');
+    setNotice({
+      kind: 'info',
+      title: 'Scan cancelled',
+      message: 'The scan was stopped before a result was produced. You can edit your allergens or photo and start again.',
+    });
+  };
+
+  const handleScan = async () => {
+    if (!allergens.trim() || !uploadedFile || isScanning) return;
+
+    const runId = ++runIdRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let runActive = true;
+    const isCurrent = () => runActive && runIdRef.current === runId;
+
+    setIsScanning(true);
+    setStage('preparing');
+    setElapsed(0);
+    setResult(null);
+    setExtractedIngredients('');
+    setNotice(null);
+
+    let worker: OcrWorker | null = null;
 
     try {
-      // Preprocess image for better OCR
-      const processedImage = await preprocessImage(uploadedFile);
+      // Preprocess the image with a deadline so a damaged file cannot hang the UI.
+      const processedImage = await withTimeout(
+        preprocessImage(uploadedFile, controller.signal),
+        IMAGE_PREP_TIMEOUT_MS,
+        'IMAGE_TIMEOUT',
+      );
+      if (!isCurrent()) return;
 
-      // Initialize worker with both English and Russian support
-      const worker = await createWorker(['eng', 'rus']);
+      // Initialize the worker with both English and Russian support.
+      setStage('loading-ocr');
+      const workerPromise = createWorker(['eng', 'rus']);
+      workerPromise.then(
+        (createdWorker) => {
+          // If the scan was cancelled or timed out before the worker finished
+          // loading, release it instead of leaving it alive in the background.
+          if (!isCurrent()) void terminateWorkerQuietly(createdWorker);
+        },
+        () => {
+          // The awaited call below reports the failure to the user.
+        },
+      );
 
-      const { data: { text } } = await worker.recognize(processedImage);
+      try {
+        worker = await withTimeout(workerPromise, OCR_INIT_TIMEOUT_MS, 'OCR_INIT_TIMEOUT');
+      } catch (error) {
+        if (error instanceof ScanFailure || error instanceof ScanCancelled) throw error;
+        throw new ScanFailure('OCR_INIT_FAILED');
+      }
+      if (!isCurrent()) {
+        void terminateWorkerQuietly(worker);
+        return;
+      }
+      workerRef.current = worker;
+
+      setStage('recognizing');
+      let recognizedText: string;
+      try {
+        const { data: { text } } = await withTimeout(
+          worker.recognize(processedImage),
+          OCR_RECOGNIZE_TIMEOUT_MS,
+          'OCR_TIMEOUT',
+        );
+        recognizedText = text;
+      } catch (error) {
+        if (error instanceof ScanFailure || error instanceof ScanCancelled) throw error;
+        throw new ScanFailure('OCR_FAILED');
+      }
+      if (!isCurrent()) return;
+
+      const text = recognizedText;
+
       setExtractedIngredients(text);
-      await worker.terminate();
+      setStage('analyzing');
+
+      // An empty OCR result must never be interpreted as "safe".
+      const readableLetters = text.replace(/[^a-zа-яё]/gi, '').length;
+      if (readableLetters < 3) {
+        setNotice({
+          kind: 'error',
+          title: 'No readable text found',
+          message: 'We could not read any ingredient text from this photo. Move closer, avoid glare and keep the label in focus, then try again. No result was produced.',
+        });
+        return;
+      }
 
       const standardIngredients = standardizeText(text);
       const userAllergenList = allergens.split(',').map(a => a.trim().toLowerCase()).filter(Boolean);
@@ -474,8 +922,8 @@ function UploadDemo() {
       });
 
       if (matched.length > 0) {
-        // Simple risk level logic: 
-        // If matches occur after "traces" or "may contain", it's medium/low.
+        // Simple risk level logic:
+        // If matches occur after "traces" or "may contain", it's medium.
         // Otherwise it's high if it's in the main list.
         const traceKeywords = ['traces', 'may contain', 'под кодом', 'может содержать', 'следы'];
         const lowerText = text.toLowerCase();
@@ -506,16 +954,26 @@ function UploadDemo() {
           sources: DATA_SOURCES
         });
       }
-    } catch (err) {
-      console.error('OCR Error:', err);
-      // Fallback if OCR fails
-      setResult({
-        status: 'safe',
-        matchedIngredients: [],
-        sources: DATA_SOURCES
-      });
+    } catch (error) {
+      if (error instanceof ScanCancelled || !isCurrent()) return;
+
+      console.error('Scan failed:', error);
+      setResult(null);
+      setExtractedIngredients('');
+      setNotice(describeFailure(error));
     } finally {
-      setIsScanning(false);
+      runActive = false;
+
+      if (workerRef.current === worker) {
+        workerRef.current = null;
+      }
+      if (worker) void terminateWorkerQuietly(worker);
+      if (runIdRef.current === runId) {
+        setIsScanning(false);
+        setStage('idle');
+        setElapsed(0);
+        abortRef.current = null;
+      }
     }
   };
 
@@ -543,10 +1001,11 @@ function UploadDemo() {
               <input
                 id="demo-allergens"
                 type="text"
-                placeholder="e.g. peanuts, lactose, gluten, soy"
+                placeholder="e.g. peanut, milk, gluten, soy"
                 value={allergens}
-                onChange={(e) => setAllergens(e.target.value)}
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg text-sm text-gray-900 placeholder-gray-400 bg-[#F9FAFB] focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:border-green-500 transition-colors"
+                onChange={(e) => handleAllergensChange(e.target.value)}
+                disabled={isScanning}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg text-sm text-gray-900 placeholder-gray-400 bg-[#F9FAFB] focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:border-green-500 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 aria-describedby="allergens-hint"
               />
               <p id="allergens-hint" className="mt-1 text-xs text-gray-400">
@@ -561,15 +1020,31 @@ function UploadDemo() {
               </label>
               <div
                 role="button"
-                tabIndex={0}
+                tabIndex={isScanning ? -1 : 0}
                 aria-label="Upload product label image"
-                onClick={() => fileRef.current?.click()}
-                onKeyDown={(e) => e.key === 'Enter' && fileRef.current?.click()}
-                onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+                aria-disabled={isScanning}
+                onClick={() => {
+                  if (!isScanning) fileRef.current?.click();
+                }}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && !isScanning) {
+                    e.preventDefault();
+                    fileRef.current?.click();
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!isScanning) setIsDragging(true);
+                }}
                 onDragLeave={() => setIsDragging(false)}
                 onDrop={onDrop}
-                className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${isDragging ? 'border-green-500 bg-green-50' : 'border-gray-300 hover:border-gray-400 bg-[#F9FAFB]'
-                  }`}
+                className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
+                  isScanning
+                    ? 'border-gray-200 bg-gray-50 opacity-60 cursor-not-allowed'
+                    : isDragging
+                      ? 'border-green-500 bg-green-50 cursor-pointer'
+                      : 'border-gray-300 hover:border-gray-400 bg-[#F9FAFB] cursor-pointer'
+                }`}
               >
                 <IconUpload className="w-8 h-8 mx-auto text-gray-400 mb-3" />
                 {fileName ? (
@@ -577,7 +1052,7 @@ function UploadDemo() {
                 ) : (
                   <>
                     <p className="text-sm font-medium text-gray-700">Drop image here or click to upload</p>
-                    <p className="text-xs text-gray-400 mt-1">PNG, JPG up to 10MB</p>
+                    <p className="text-xs text-gray-400 mt-1">JPG, PNG or WebP &middot; up to 10 MB</p>
                   </>
                 )}
                 <input
@@ -586,33 +1061,51 @@ function UploadDemo() {
                   accept="image/*"
                   className="sr-only"
                   onChange={onFileChange}
+                  disabled={isScanning}
                   aria-hidden="true"
                 />
               </div>
+              {isScanning && (
+                <p className="mt-1.5 text-xs text-gray-400">
+                  Cancel the scan if you need to change the photo or allergens.
+                </p>
+              )}
             </div>
 
-            {/* Scan Button */}
-            <button
-              onClick={handleScan}
-              disabled={!allergens.trim() || !uploadedFile || isScanning}
-              className="w-full flex items-center justify-center gap-2 px-6 py-3 bg-green-500 text-white font-semibold rounded-lg hover:bg-green-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2"
-              aria-busy={isScanning}
-            >
-              {isScanning ? (
-                <>
-                  <svg className="animate-spin w-4 h-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                  </svg>
-                  Processing Image...
-                </>
-              ) : (
-                <>
-                  <IconSparkles className="w-4 h-4" />
-                  Scan Ingredients
-                </>
+            {/* Scan / Cancel actions */}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleScan}
+                disabled={!allergens.trim() || !uploadedFile || isScanning}
+                className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-green-500 text-white font-semibold rounded-lg hover:bg-green-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2"
+                aria-busy={isScanning}
+              >
+                {isScanning ? (
+                  <>
+                    <Spinner className="w-4 h-4" />
+                    Processing image...
+                  </>
+                ) : (
+                  <>
+                    <IconSparkles className="w-4 h-4" />
+                    Scan Ingredients
+                  </>
+                )}
+              </button>
+
+              {isScanning && (
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="px-5 py-3 border border-gray-300 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2"
+                >
+                  Cancel
+                </button>
               )}
-            </button>
+            </div>
+
+            {isScanning && <ScanProgressCard stage={stage} elapsed={elapsed} />}
 
             {extractedIngredients && !isScanning && (
               <div className="mt-4 p-3 bg-gray-50 border border-gray-200 rounded-lg">
@@ -625,101 +1118,129 @@ function UploadDemo() {
           </div>
 
           {/* Results Panel */}
-          <div className="space-y-4">
-            <p className="text-sm font-medium text-gray-500 uppercase tracking-widest">Result preview</p>
+          <div className="space-y-4" aria-busy={isScanning}>
+            <p className="text-sm font-medium text-gray-500 uppercase tracking-widest">
+              {isScanning || notice ? 'Scan status' : 'Result preview'}
+            </p>
 
-            {/* Safe Example */}
-            <div
-              className={`border rounded-lg p-5 flex items-start gap-4 transition-all ${result?.status === 'safe'
-                ? 'border-green-300 bg-green-50 ring-2 ring-green-300'
-                : 'border-gray-200 bg-[#F9FAFB] opacity-60'
-                }`}
-              role={result?.status === 'safe' ? 'alert' : undefined}
-              aria-live="polite"
-            >
-              <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-green-100 rounded-lg border border-green-200">
-                <IconCheck className="w-5 h-5 text-green-600" />
+            {isScanning ? (
+              <div className="border border-gray-200 rounded-lg p-5 bg-[#F9FAFB]" role="status" aria-live="polite">
+                <div className="flex items-start gap-4">
+                  <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-green-100 rounded-lg border border-green-200">
+                    <Spinner className="w-5 h-5 text-green-600" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-gray-800">Processing your image...</p>
+                    <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                      The allergy check will appear here as soon as the label has been read.
+                      The first scan can take longer while the OCR language data loads.
+                      You can cancel at any time.
+                    </p>
+                  </div>
+                </div>
               </div>
-              <div className="flex-1">
-                <p className="text-sm font-semibold text-green-800">Looks Safe!</p>
-                <p className="text-xs text-green-600 mt-0.5">
-                  No allergens from your list were detected in this product.
-                </p>
-                {result?.status === 'safe' && result.sources.length > 0 && (
-                  <div className="mt-3 pt-3 border-t border-green-200">
-                    <p className="text-[10px] font-bold text-green-700 uppercase tracking-tighter">Sources</p>
-                    <div className="mt-1 flex flex-wrap gap-2">
-                      {result.sources.map(s => (
-                        <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="text-[10px] text-green-600 hover:underline">
-                          {s.name}
-                        </a>
-                      ))}
+            ) : notice ? (
+              <ScanNoticeCard notice={notice} onDismiss={() => setNotice(null)} />
+            ) : (
+              <>
+                {/* Safe result, or a dimmed preview before the first scan */}
+                {(result?.status === 'safe' || !result) && (
+                  <div
+                    className={`border rounded-lg p-5 flex items-start gap-4 transition-all ${result?.status === 'safe'
+                      ? 'border-green-300 bg-green-50 ring-2 ring-green-300'
+                      : 'border-gray-200 bg-[#F9FAFB] opacity-60'
+                      }`}
+                    role={result?.status === 'safe' ? 'alert' : undefined}
+                    aria-live="polite"
+                  >
+                    <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-green-100 rounded-lg border border-green-200">
+                      <IconCheck className="w-5 h-5 text-green-600" />
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-sm font-semibold text-green-800">Looks Safe!</p>
+                      <p className="text-xs text-green-600 mt-0.5">
+                        No allergens from your list were detected in this product.
+                      </p>
+                      {result?.status === 'safe' && result.sources.length > 0 && (
+                        <div className="mt-3 pt-3 border-t border-green-200">
+                          <p className="text-[10px] font-bold text-green-700 uppercase tracking-tighter">Sources</p>
+                          <div className="mt-1 flex flex-wrap gap-2">
+                            {result.sources.map(s => (
+                              <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="text-[10px] text-green-600 hover:underline">
+                                {s.name}
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
-              </div>
-            </div>
 
-            {/* Warning Example */}
-            <div
-              className={`border rounded-lg p-5 flex items-start gap-4 transition-all ${result?.status === 'warning'
-                ? 'border-red-300 bg-red-50 ring-2 ring-red-300'
-                : 'border-gray-200 bg-[#F9FAFB] opacity-60'
-                }`}
-              role={result?.status === 'warning' ? 'alert' : undefined}
-              aria-live="polite"
-            >
-              <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-red-100 rounded-lg border border-red-200">
-                <IconWarning className="w-5 h-5 text-red-700" />
-              </div>
-              <div className="flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-semibold text-red-800">Allergen Detected!</p>
-                  {result?.status === 'warning' && (
-                    <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-full ${result.riskLevel === 'high' ? 'bg-red-200 text-red-800' :
-                      result.riskLevel === 'medium' ? 'bg-orange-200 text-orange-800' :
-                        'bg-yellow-200 text-yellow-800'
-                      }`}>
-                      {result.riskLevel} risk
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-red-700 mt-0.5">
-                  This product may contain ingredients that match your allergy list.
-                </p>
-
-                {result?.status === 'warning' && (
-                  <>
-                    <div className="mt-3">
-                      <p className="text-[10px] font-bold text-red-700 uppercase tracking-tighter">Detected Ingredients</p>
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {result.matchedIngredients.map(ing => (
-                          <span key={ing} className="px-2 py-0.5 bg-red-100 border border-red-200 text-red-700 rounded text-[10px] font-medium">
-                            {ing}
+                {/* Warning result, or a dimmed preview before the first scan */}
+                {(result?.status === 'warning' || !result) && (
+                  <div
+                    className={`border rounded-lg p-5 flex items-start gap-4 transition-all ${result?.status === 'warning'
+                      ? 'border-red-300 bg-red-50 ring-2 ring-red-300'
+                      : 'border-gray-200 bg-[#F9FAFB] opacity-60'
+                      }`}
+                    role={result?.status === 'warning' ? 'alert' : undefined}
+                    aria-live="polite"
+                  >
+                    <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-red-100 rounded-lg border border-red-200">
+                      <IconWarning className="w-5 h-5 text-red-700" />
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-red-800">Allergen Detected!</p>
+                        {result?.status === 'warning' && (
+                          <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-full ${result.riskLevel === 'high' ? 'bg-red-200 text-red-800' :
+                            result.riskLevel === 'medium' ? 'bg-orange-200 text-orange-800' :
+                              'bg-yellow-200 text-yellow-800'
+                            }`}>
+                            {result.riskLevel} risk
                           </span>
-                        ))}
+                        )}
                       </div>
-                    </div>
+                      <p className="text-xs text-red-700 mt-0.5">
+                        This product may contain ingredients that match your allergy list.
+                      </p>
 
-                    <div className="mt-3 pt-3 border-t border-red-200">
-                      <p className="text-[10px] font-bold text-red-700 uppercase tracking-tighter">Sources & Guidance</p>
-                      <div className="mt-1 flex flex-wrap gap-2">
-                        {result.sources.map(s => (
-                          <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="text-[10px] text-red-600 hover:underline">
-                            {s.name}
-                          </a>
-                        ))}
-                      </div>
+                      {result?.status === 'warning' && (
+                        <>
+                          <div className="mt-3">
+                            <p className="text-[10px] font-bold text-red-700 uppercase tracking-tighter">Detected Ingredients</p>
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              {result.matchedIngredients.map(ing => (
+                                <span key={ing} className="px-2 py-0.5 bg-red-100 border border-red-200 text-red-700 rounded text-[10px] font-medium">
+                                  {ing}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="mt-3 pt-3 border-t border-red-200">
+                            <p className="text-[10px] font-bold text-red-700 uppercase tracking-tighter">Sources & Guidance</p>
+                            <div className="mt-1 flex flex-wrap gap-2">
+                              {result.sources.map(s => (
+                                <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="text-[10px] text-red-600 hover:underline">
+                                  {s.name}
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
-                  </>
+                  </div>
                 )}
-              </div>
-            </div>
 
-            {!result && !isScanning && (
-              <p className="text-xs text-gray-400 text-center pt-2">
-                Enter your allergens above and click Scan to see a result.
-              </p>
+                {!result && (
+                  <p className="text-xs text-gray-400 text-center pt-2">
+                    Enter your allergens above and click Scan to see a result.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>
