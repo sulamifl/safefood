@@ -294,7 +294,7 @@ function HowItWorks() {
           {/* Connector line (desktop only) */}
           <div className="hidden md:block absolute top-8 left-[calc(16.67%+1rem)] right-[calc(16.67%+1rem)] h-px bg-gray-200" aria-hidden="true" />
 
-          {STEPS.map((s, i) => (
+          {STEPS.map((s) => (
             <div key={s.number} className="relative flex flex-col items-center text-center p-6">
               <div className="w-16 h-16 flex items-center justify-center bg-green-500 text-white text-xl font-bold rounded-lg mb-5 relative z-10">
                 {s.number}
@@ -407,7 +407,6 @@ function UploadDemo() {
   const [isDragging, setIsDragging] = useState(false);
   const [result, setResult] = useState<ScanResult>(null);
   const [isScanning, setIsScanning] = useState(false);
-  const [scanProgress, setScanProgress] = useState(0);
   const [extractedIngredients, setExtractedIngredients] = useState('');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -435,7 +434,6 @@ function UploadDemo() {
     if (!allergens.trim() || !uploadedFile) return;
     setIsScanning(true);
     setResult(null);
-    setScanProgress(0);
 
     try {
       // Preprocess image for better OCR
@@ -518,7 +516,6 @@ function UploadDemo() {
       });
     } finally {
       setIsScanning(false);
-      setScanProgress(100);
     }
   };
 
@@ -621,7 +618,7 @@ function UploadDemo() {
               <div className="mt-4 p-3 bg-gray-50 border border-gray-200 rounded-lg">
                 <p className="text-[10px] font-semibold uppercase text-gray-400 mb-1 tracking-wider">Detected Text</p>
                 <p className="text-xs text-gray-600 line-clamp-3 leading-relaxed italic">
-                  "{extractedIngredients}"
+                  &ldquo;{extractedIngredients}&rdquo;
                 </p>
               </div>
             )}
