@@ -1,14 +1,14 @@
 # SafeFood — Allergy Scanner
 
-**A privacy-first web application that reads a food product's ingredient label from a photo and warns users when it contains one of their allergens.**
+**A privacy-first web application that reads a food product's ingredient label from a photo and compares it with a personal allergen profile — without uploading the photo.**
 
-SafeFood (branded in the UI as **AllergyScanner**) is a full-stack-style front-end engineering project built with **Next.js 16, React 19 and TypeScript**. It combines in-browser Optical Character Recognition (OCR) with a multilingual allergen knowledge base and a rule-based risk engine to turn a photograph of a product label into an actionable *Safe / Warning* verdict — without uploading the user's photo to any server.
+SafeFood (branded in the UI as **AllergyScanner**) is a front-end engineering project built with **Next.js 16, React 19 and TypeScript**. It combines in-browser Optical Character Recognition (OCR) with a multilingual allergen knowledge base and a deliberately cautious rule engine. A scan ends as an **allergen match**, **no match in the recognised text**, or a **manual check request** — never as a guarantee that a product is safe to eat.
 
 > **Academic context.** This repository is the implementation artefact of an independent software project. It demonstrates end-to-end product design, modern web engineering, applied OCR, knowledge-base modelling, accessibility-aware UI development and deployment automation.
 
 ![SafeFood / AllergyScanner landing page](docs/screenshot.png)
 
-*The production build at a 1440 px desktop viewport: hero, feature overview, three-step explainer, upload form and result panels.*
+*The production build at a 1440 px desktop viewport: marketing shell, built-in camera entry point, allergen profile, full OCR text review and local scan history.*
 
 ---
 
@@ -52,20 +52,19 @@ The project also explores a realistic engineering trade-off: how far a purely cl
 
 ## 2. What the Application Does
 
-A user completes three steps:
+A user completes four steps:
 
-1. **Enters their allergens** as a comma-separated list (for example `peanuts, lactose, gluten`).
-2. **Uploads or drags a photo** of the product's ingredient label (PNG/JPG, up to 10 MB).
-3. **Presses "Scan Ingredients"** and receives:
-   - the **text that was recognised** in the image (for transparency and verification);
-   - a **green "Looks Safe!"** result, or a **red "Allergen Detected!"** result;
-   - the **exact matched ingredients** highlighted as chips;
-   - a **risk level** (`high` / `medium`) derived from whether the match appears in the main ingredient list or only in a "may contain / traces" statement;
-   - **links to authoritative allergy references** (FARE, Mayo Clinic, Anaphylaxis UK) so the user can verify the information.
+1. **Enters their allergens** as a comma-separated list (for example `peanuts, milk, gluten`). The list is saved in this browser and restored on the next visit.
+2. **Adds a label photo** by file picker, drag-and-drop, or the built-in camera (with camera switching on mobile).
+3. **Presses "Scan Ingredients"** and can review the **full recognised text**, scroll through it, expand it, or copy it. OCR output is no longer truncated to a short preview.
+4. **Receives one explicit outcome**:
+   - **Allergen found** — a matching ingredient is declared in the ingredient list (`high` risk), or only in a “may contain / traces” statement (`medium` risk);
+   - **Possible cross-reaction** — a related food was found (`low` risk, marked “possible”), such as beef for a milk allergy;
+   - **No match found in the text we read** — no listed allergen appeared in the recognised text, with an explicit reminder that this is **not** a guarantee of safety;
+   - **Manual check needed** — the ingredient heading was missing or an allergen term could not be expanded, so the app refuses to show either a green or red verdict;
+   - **Explicit error** — a damaged image, oversize file, empty OCR output, blocked OCR assets, timeout, or cancellation. The message states that **no scan result was produced**.
 
-If anything prevents a reliable reading — a damaged image, a file above the 10 MB limit, an unreadable label, an OCR download failure or a timeout — the app shows a clear **"no result was produced"** message and never falls back to a green *Safe* verdict. A **Cancel** button stops the scan at any stage and releases the OCR worker.
-
-The landing page additionally provides a feature overview, a three-step explainer, an accessible upload form with drag-and-drop and keyboard support, staged progress messages with an elapsed timer, and result panels that are announced to screen readers through `aria-live`.
+Every completed scan is added to a **local scan history** (up to 25 entries) with its verdict, risk level, matched terms, and recognised text. History entries can be inspected or deleted individually, or cleared entirely.
 
 ---
 
@@ -73,18 +72,23 @@ The landing page additionally provides a feature overview, a three-step explaine
 
 | Category | Implemented capability |
 | --- | --- |
-| **Input** | Keyboard- and mouse-accessible file picker, drag-and-drop zone, client-side validation of the required fields |
+| **Input** | Keyboard- and mouse-accessible file picker, drag-and-drop zone, **built-in camera** (`getUserMedia`) with capture and front/rear switching, client-side validation of the required fields |
 | **Image processing** | Client-side Canvas API preprocessing: decoding, rescaling to source resolution, +20 % contrast enhancement, JPEG re-encoding before OCR |
 | **OCR** | Tesseract.js 7 worker running in the browser with **English + Russian** language models |
-| **Text normalisation** | Lower-casing, Unicode-aware punctuation stripping (Latin + Cyrillic), whitespace collapsing |
-| **Allergen matching** | Knowledge base of 8 allergen families with **multilingual synonyms** and a **cross-reactivity map** |
-| **Risk assessment** | Rule-based heuristic that distinguishes direct ingredients from "traces / may contain" warnings |
-| **Result UX** | Staged progress messages with elapsed seconds, extracted-text preview, only the actual verdict card after a scan, matched-ingredient chips, risk badge, source links, `role="alert"` + `aria-live="polite"` |
+| **Text normalisation** | Lower-casing, Unicode-aware tokenisation (Latin + Cyrillic), `ё → е` folding, English plural handling and lightweight Russian stemming |
+| **Allergen matching** | 18 allergen families with **multilingual synonyms and derived ingredients**, token-level phrase matching, fuzzy resolution of user spellings, cross-reactivity rules, and a literal fallback for terms outside the dictionary |
+| **Safety logic** | Distinguishes ingredient-list matches from “may contain / traces” statements, excludes plant-milk and other non-dairy false positives, understands “free from” / “без” negations, and returns `insufficient` instead of “safe” when the heading is missing or a term cannot be expanded |
+| **Result UX** | Warning / no-match / manual-review cards with match chips, risk badge, interpretation details, negated mentions, source links, `role="alert"` + `aria-live` |
+| **OCR review** | Exact recognised text with character count, scrollable preview, expand/collapse, and copy-to-clipboard |
+| **Persistence** | Allergen profile and scan history stored in namespaced `localStorage` (optional, browser-only); corrupt or unavailable storage is handled safely |
+| **History** | Up to 25 recent scans with verdict/risk badges, match chips, expandable recognised text, per-entry delete and clear-all |
+| **Camera** | Live preview, capture to JPEG `File`, camera switching, explicit secure-context/permission/busy-camera messages and a fallback to upload |
 | **Failure handling** | Fail-safe error cards for damaged images, oversize files, empty OCR output, blocked/missing OCR assets and timeouts (20 s image prep, 60 s OCR initialisation, 90 s recognition). Every failure explicitly states that no scan result was produced |
 | **Cancellation** | Cancel button aborts image decoding or OCR, terminates the worker, clears partial state and reports the scan as cancelled |
 | **Input validation** | Real 10 MB limit, empty-file check, image MIME-type check, and image decoding validation with an on-screen explanation |
 | **Responsive design** | Mobile-first layout, sticky header, collapsible mobile navigation, works on small screens |
-| **Privacy** | No backend, no database, no analytics, no cookies, no account; all computation is local |
+| **Privacy** | No backend, no database, no analytics, no cookies, no account; all computation and storage stay in the browser |
+| **Automated tests** | 65 `node:test` cases covering the engine (plurals, synonyms, negations, cross-reactions, false positives, fail-safe statuses) and the storage layer (corruption, quota/caps, unavailable storage) |
 | **SEO / Metadata** | Next.js Metadata API (title + description), semantic HTML landmarks, favicon |
 | **Quality tooling** | TypeScript `strict` mode, ESLint 9 flat config with `eslint-config-next` (Core Web Vitals + TypeScript rules) |
 
@@ -93,9 +97,12 @@ The landing page additionally provides a feature overview, a three-step explaine
 | Area | Status |
 | --- | --- |
 | Next.js application (`app/`) | **Implemented and buildable** — this is the deliverable application |
-| Allergen matching engine | **Implemented** (client-side, deterministic, auditable) |
+| Allergen matching engine (`app/lib/allergen-engine.ts`) | **Implemented** (client-side, deterministic, auditable) |
+| Local profile and history (`app/lib/scan-storage.ts`) | **Implemented** (namespaced `localStorage`, corruption-safe) |
+| Built-in camera (`app/components/camera-capture-modal.tsx`) | **Implemented** (secure-context and permission errors handled) |
 | OCR pipeline | **Implemented** (Tesseract.js, `eng` + `rus`) |
-| Fail-safe errors, timeouts and scan cancellation | **Implemented** — failures never produce a "Safe" verdict |
+| Fail-safe errors, timeouts and scan cancellation | **Implemented** — failures never produce a “Safe” verdict |
+| Automated tests (`tests/`) | **Implemented** — 65 `node:test` cases for the engine and storage |
 | Vue 3 / Nuxt-style component set (`planner/frontend/`) | **Design prototype only** — kept as an early UI exploration; not part of the production build (see note in [Repository Structure](#9-repository-structure)) |
 
 ---
@@ -109,15 +116,18 @@ flowchart LR
     A["User<br/>allergen list + label photo"] --> B["Next.js 16<br/>App Router UI"]
     B --> C["Canvas API<br/>preprocessImage()"]
     C --> D["Tesseract.js 7<br/>WASM OCR worker<br/>eng + rus"]
-    D --> E["normaliseText()<br/>lowercase, strip symbols"]
-    E --> F["Allergen Knowledge Base<br/>synonyms + cross-reactivity"]
-    F --> G["Rule-based matcher<br/>substring matching"]
-    G --> H{"Match found?"}
-    H -- "yes" --> I["Warning result<br/>ingredients + risk level"]
-    H -- "no" --> J["Safe result"]
-    I --> K["Result UI<br/>ARIA live regions"]
-    J --> K
-    K --> L["Authoritative sources<br/>FARE / Mayo / Anaphylaxis UK"]
+    D --> E["allergen-engine.ts<br/>tokenise + normalise"]
+    E --> F["Resolve allergens<br/>synonyms, plurals, fuzzy, literal"]
+    F --> G["Match label segments<br/>ingredients / traces / cross-reactions"]
+    G --> H{"Status"}
+    H -- "match" --> I["Warning card<br/>risk + match chips"]
+    H -- "no-match" --> J["No match + safety caveat"]
+    H -- "insufficient" --> K["Manual check<br/>no verdict"]
+    I --> L["Result UI<br/>ARIA live regions"]
+    J --> L
+    K --> L
+    L --> M["localStorage<br/>profile + 25 recent scans"]
+    L --> N["Authoritative sources<br/>FARE / Mayo / Anaphylaxis UK"]
 ```
 
 **Key architectural decisions**
@@ -128,17 +138,19 @@ flowchart LR
 | **Tesseract.js instead of a cloud OCR API** | No API keys, no per-request cost, no vendor lock-in, works offline after the language data is cached |
 | **Next.js App Router with a client component** | Fast static delivery of the marketing/landing shell, with full interactivity isolated in `UploadDemo` |
 | **Deterministic knowledge-base matching instead of an LLM** | Auditable, reproducible, explainable results — essential for a safety-adjacent tool; no hallucinated verdicts and no inference cost |
-| **Single-file page component with local icon components** | Deliberate MVP choice to keep the prototype readable; extraction into modules is on the roadmap |
+| **Separate pure engine module** | Matching rules can be unit-tested without React or a browser, and changed without touching the UI |
+| **Cautious three-state outcome** | `match`, `no-match`, and `insufficient` make the difference between “found”, “not found in what we read”, and “we cannot tell” explicit in both code and UI |
+| **Local-only persistence** | The allergen profile and history are conveniences that never leave the browser; storage failures degrade gracefully rather than blocking a scan |
 
 **Request flow.** There is no network request carrying user data. The only outbound traffic is the one-time download of Tesseract.js worker, WebAssembly core and `eng`/`rus` language data (served from a CDN by default, cacheable and self-hostable).
 
-**Fail-safe by default.** The scan is a guarded pipeline with deadlines and a cancellation signal. A damaged image, empty OCR output, missing OCR assets, a stalled download or a user cancellation produces an explicit status message and **no verdict**. Only a successfully recognised, non-empty label can produce *Safe* or *Warning*, so an infrastructure failure can never be mistaken for a safety check.
+**Fail-safe by default.** The scan is a guarded pipeline with deadlines and a cancellation signal. A damaged image, empty OCR output, missing OCR assets, a stalled download or a user cancellation produces an explicit status message and **no verdict**. Only a successfully recognised, non-empty label with a real ingredient heading can produce a “no match” result, and that result is still labelled as limited to the text that was read. An infrastructure failure can never be mistaken for a safety check.
 
 ---
 
 ## 5. How Allergen Detection Works
 
-The pipeline is implemented in `app/page.tsx` in the `UploadDemo` component.
+The pipeline is split between `app/page.tsx` (image and OCR lifecycle) and `app/lib/allergen-engine.ts` (pure, testable matching logic).
 
 ### Step 1 — Image preprocessing (`preprocessImage`)
 
@@ -152,7 +164,7 @@ data[i] = data[i] * contrast + intercept; // applied to R, G and B
 
 The canvas is then exported as a JPEG data URL (`quality = 0.9`) and passed to the OCR worker. This slightly improves character segmentation on low-contrast packaging photographs. Image loading is guarded by `img.onerror` and a 20-second deadline, so a corrupted or unusually large file produces an explicit error instead of hanging.
 
-### Step 2 — OCR
+### Step 2 — OCR and cancellation
 
 ```ts
 const worker = await withTimeout(createWorker(['eng', 'rus']), 60_000, 'OCR_INIT_TIMEOUT');
@@ -165,47 +177,68 @@ const { data: { text } } = await withTimeout(
 
 Tesseract.js compiles Tesseract (the same engine used in many desktop OCR tools) to WebAssembly and runs it in a Web Worker, so the UI thread stays responsive. The worker is created per scan and terminated in a `finally` block, on timeout, or immediately when the user presses **Cancel**. An `AbortController` stops image decoding, and a run identifier prevents a cancelled or timed-out scan from writing a late result into the UI.
 
-The UI communicates the stage (*Preparing image → Loading OCR engine → Reading text → Checking allergens*) and elapsed time, so a slow first download does not look like a frozen page.
+The UI communicates the stage (*Preparing image → Loading OCR engine → Reading text → Checking allergens*) and elapsed time, so a slow first download does not look like a frozen page. Text with fewer than three letters is treated as **“No readable text found”** and never reaches the matcher.
 
-### Step 3 — Normalisation (`standardizeText`)
+### Step 3 — Tokenisation and normalisation (`normalizeWord`, `tokenize`)
 
-```ts
-text.toLowerCase()
-    .replace(/[^\w\sа-яё]/gi, ' ') // keep Latin/Cyrillic letters, digits, underscore
-    .replace(/\s+/g, ' ')
-    .trim();
-```
+The engine does not use raw substring matching. It splits text into Latin/Cyrillic word tokens and compares normalised tokens:
 
-This removes punctuation introduced by OCR (commas, brackets, colons) and normalises spacing, so that `Milk (powder), 2%` becomes `milk powder 2`.
+- **English**: lower-casing, apostrophe removal, regular plural handling (`peanuts → peanut`, `berries → berry`, `tomatoes → tomato`).
+- **Russian**: lower-casing, `ё → е` folding, and a small set of inflectional endings (`молока`, `молоко`, `молочные` reduce to a shared stem).
+- **Token comparison** allows a one-character prefix difference for words of four or more letters, so `egg`/`eggs` and `nut`/`nuts` match while `nut` does **not** match `nutrition`.
 
-### Step 4 — Query expansion
+This is why the matcher recognises ingredient plurals and inflected forms without matching arbitrary substrings.
 
-The user's comma-separated input is split and cleaned, then expanded in two directions:
+### Step 4 — Allergen resolution (`resolveAllergens`)
 
-1. **Synonyms / technical names** from `ALLERGEN_REGISTRY` (e.g. `milk → whey, casein, cream, butter, молоко, лактоза, сыворотка …`).
-2. **Cross-reactive allergens** from `CROSS_ALLERGY_MAP` (e.g. `peanut → soy, peas, lentils, beans`; `latex → banana, avocado, kiwi`).
+The user's comma-separated list is split on commas, semicolons, newlines, and `and` / `&` / `и`. Each term is resolved against the 18 allergen families:
 
-All targets are collected in a `Set` to remove duplicates. This is what allows a user to type the plain word *milk* and still be warned about *casein*.
+| Resolution | Score | Example |
+| --- | --- | --- |
+| Exact family name / key | 100 | `peanut` |
+| Exact alias | 100 | `dairy → milk family` |
+| User term contained in an alias | 92 | `lactose → milk family` |
+| Alias contained in the user term | 90 | `milk allergy → milk family` |
+| Fuzzy spelling (Levenshtein ≤ 1, or ≤ 2 for 8+ characters) | 74–69 | `shelfish → shellfish` |
+| No dictionary match | — | kept as a literal, reported as **not expanded** |
 
-### Step 5 — Matching
+A term outside the dictionary is still searched for literally, so a user can check a niche ingredient. However, if it is **not** found, the result is `insufficient`, not “safe”, because the engine cannot expand it into known synonyms.
 
-```ts
-Array.from(expandedTargetList).forEach(target => {
-  if (standardIngredients.includes(target)) matched.push(target);
-});
-```
+### Step 5 — Segmenting the label (`splitSegments`)
 
-Matching is substring-based over the normalised text, which tolerates OCR artefacts inside longer words (e.g. `soy lecithin` containing `lecithin`).
+The recognised text is split into sentence-like segments on `.`, `;`, `!`, `?` and newlines. Each segment is marked if it contains a trace marker such as `may contain`, `traces of`, `produced in a facility`, `может содержать`, `следы`, or `произведено на предприятии`.
 
-### Step 6 — Risk classification
+A trace segment is never treated as proof that the allergen is absent. It only downgrades a match found after the marker to **medium** risk.
 
-If the matched ingredient occurs **after** a trace keyword — `traces`, `may contain`, `следы`, `может содержать` — the result is downgraded to `medium` risk. Otherwise it is `high`, meaning the ingredient appears in the declared ingredient list itself.
+### Step 6 — Matching (`findPhraseMatches`, `isNegated`, `isDairyFalsePositive`)
 
-### Step 7 — Rendering
+Every alias and cross-reactive term is matched as a token phrase in each segment. Three guards run on each candidate:
 
-The result is stored in React state and both result cards react to it. The inactive card is visually dimmed, the active card receives a ring, `role="alert"` and `aria-live="polite"` announce the outcome to assistive technology, and matched ingredients are rendered as individual chips. References to FARE, Mayo Clinic and Anaphylaxis UK are always linked in the active card.
+1. **Negation** — “free from milk”, “milk-free”, “without milk”, “no milk”, “без молока”, “свободно от молока” and “не содержится” are recorded as **mentioned as absent** and excluded from matches. A negated mention is still displayed for transparency.
+2. **Non-dairy false positives** — “coconut milk”, “soy milk”, “oat milk”, “non-dairy milk”, “milk thistle”, “cocoa butter”, “shea butter”, “cream of tartar” and “butter beans” are not treated as dairy.
+3. **Direct match wins** — if the allergen itself is declared, a speculative cross-reaction for the same family is suppressed, so the card does not dilute a confirmed match with a “possible” one.
 
-> **Design note:** the engine is deliberately *explainable*. Every verdict can be traced to a concrete term found in the recognised text, which is the correct default for any tool adjacent to health decisions.
+Matches are deduplicated per family, segment and source, keeping the longest phrase (for example `sodium caseinate` over `caseinate`).
+
+### Step 7 — Risk classification and status (`analyzeLabel`)
+
+| Source | Risk | Confidence | UI treatment |
+| --- | --- | --- | --- |
+| Declared in the ingredient list | `high` | confirmed | Red “Allergen found” card, “Declared ingredient” badge |
+| Only after a trace / “may contain” marker | `medium` | confirmed | Red card, “May contain / traces” badge |
+| Cross-reactive food | `low` | possible | “Possible cross-reaction” card with an explicit caveat |
+
+The overall status is then chosen conservatively:
+
+| Status | Condition | User-facing outcome |
+| --- | --- | --- |
+| `match` | At least one non-negated match | Warning card with the matched terms and sources |
+| `no-match` | No matches, every allergen resolved, and a real ingredient heading was found | “No match found in the text we read” plus a “not a guarantee of safety” caveat |
+| `insufficient` | No allergens, an unresolved term, or no ingredient heading | Amber “Manual check needed — no verdict” card |
+
+The app deliberately does not call the `no-match` state “safe”. It reports only what was read, and it states that OCR can miss text, recipes change, and “may contain” statements may be elsewhere on the package.
+
+> **Design note:** the engine is deliberately *explainable*. Every verdict can be traced to a concrete term found in the recognised text, with a snippet and a source, which is the correct default for any tool adjacent to health decisions.
 
 ---
 
@@ -222,6 +255,9 @@ The result is stored in React state and both result cards react to it. The inact
 | Typography | **next/font (Geist, Geist Mono)** | bundled with Next.js | Self-hosted, layout-shift-free font loading |
 | OCR | **Tesseract.js** | `^7.0.0` | WebAssembly OCR engine, `eng` + `rus` trained data, Web Worker execution |
 | Image pipeline | **HTML5 Canvas 2D API** | browser-native | Decoding, contrast enhancement, re-encoding before OCR |
+| Camera | **MediaDevices.getUserMedia + Canvas** | browser-native | Live preview, camera switching, JPEG capture as a `File` |
+| Persistence | **Web Storage API** | browser-native | Namespaced `localStorage` for the allergen profile and scan history |
+| Unit testing | **Node.js test runner (`node:test`)** + native TypeScript type stripping | Node.js 24 | 65 deterministic engine and storage tests, no extra test dependency |
 | Icons | Inline SVG components | — | Accessible, dependency-free icon set (`aria-hidden` on decorative icons); `lucide-react` is also available as a dependency |
 | Build tool | **Turbopack** (Next.js default in v16) | bundled | Development bundling and production compilation |
 | Linting | **ESLint 9** + `eslint-config-next` | `^9` / `16.1.6` | Flat config, Core Web Vitals and TypeScript rules |
@@ -252,28 +288,42 @@ This folder documents the design process (component boundaries, form states, res
 
 ## 7. Allergen Knowledge Base
 
-`ALLERGEN_REGISTRY` maps a user-facing allergen key to technical names and synonyms in **English and Russian**:
+`ALLERGEN_FAMILIES` in `app/lib/allergen-engine.ts` defines **18 allergen families**. Each family has a stable key, a display label, ingredient-level aliases in **English and Russian**, and a list of foods that may cross-react.
 
-| Allergen key | Examples of recognised terms |
+| Family | Examples of recognised terms |
 | --- | --- |
-| `milk` | milk, lactose, whey, casein, cream, butter, молоко, лактоза, сыворотка, казеин, сливки, масло |
-| `lactose` | milk, whey, casein, cream, лактоза, молоко, сыворотка |
-| `peanut` | arachis, groundnut, арахис, земляной орех |
-| `gluten` | wheat, barley, rye, пшеница, ячмень, рожь, клейковина |
-| `soy` | soya, lecithin, соя, лецитин |
-| `egg` | albumen, yolk, яйцо, белок, желток |
-| `fish` | fish, рыба |
-| `nuts` | almond, hazelnut, walnut, cashew, pecan, pistachio, миндаль, фундук, грецкий орех, кешью, пекан, фисташка |
+| Milk / dairy | milk, whey, casein, caseinate, butter, cream, cheese, yogurt, lactose, milk powder; молоко, сыворотка, казеин, сливки, творог, лактоза |
+| Egg | egg, albumen, yolk, lysozyme, mayonnaise, meringue; яйцо, белок, желток, майонез |
+| Peanut | peanut, groundnut, arachis, peanut butter; арахис, земляной орех |
+| Tree nuts | almond, hazelnut, walnut, cashew, pecan, pistachio, marzipan; миндаль, фундук, кешью, фисташка, марципан |
+| Gluten / wheat | wheat, spelt, durum, semolina, barley, rye, malt; пшеница, клейковина, ячмень, рожь, солод |
+| Soy | soy, soya, soybean, soy lecithin, tofu, miso, tempeh; соя, соевый лецитин, тофу |
+| Fish | cod, salmon, tuna, anchovy, sardine, fish sauce; рыба, треска, лосось, анчоус |
+| Shellfish | shrimp, prawn, crab, lobster, clam, mussel, squid; креветка, краб, мидия, кальмар |
+| Sesame | sesame seed, sesame oil, tahini, halva; кунжут, тахини, халва |
+| Mustard | mustard seed, mustard powder, mustard oil; горчица |
+| Celery / celeriac | celery, celeriac, celery salt; сельдерей |
+| Lupin | lupin, lupine flour; люпин |
+| Sulphites | sulphite, metabisulphite, sulfur dioxide, E220–E228; сульфит, диоксид серы |
+| Corn / maize | corn, maize, cornstarch, corn syrup, dextrose, maltodextrin; кукуруза |
+| Oats | oat, oatmeal, oat flour, rolled oats; овес, овсяная мука |
+| Coconut | coconut, coconut milk, coconut oil; кокос |
+| Latex (rubber) | latex, natural rubber latex; латекс |
+| Birch pollen | birch pollen, oral allergy syndrome; пыльца березы |
 
-`CROSS_ALLERGY_MAP` models known cross-reactivity patterns:
+Cross-reactivity is modelled separately and never presented as the same allergen:
 
-| Primary allergen | Cross-reactive candidates |
+| Primary allergen | Cross-reactive candidates (examples) |
 | --- | --- |
-| `peanut` | soy, peas, lentils, beans, legumes, соя, горох, чечевица, фасоль, бобовые |
-| `milk` | beef, говядина |
-| `latex` | banana, avocado, kiwi, chestnut, банан, авокадо, киви, каштан |
+| Milk | beef, veal, goat milk, sheep milk; говядина, телятина |
+| Peanut | lupin, soy, pea, lentil, chickpea, bean, legumes; соя, горох, чечевица, бобовые |
+| Gluten | oats; овес |
+| Soy | pea, lentil, chickpea, bean, legumes; горох, фасоль |
+| Celery | mugwort, anise, coriander, fennel, cumin; полынь, анис, кориандр |
+| Latex | banana, avocado, kiwi, chestnut, potato, tomato, papaya; банан, авокадо, киви |
+| Birch pollen | apple, pear, cherry, peach, plum, carrot, celery, hazelnut; яблоко, груша, морковь |
 
-The knowledge base is a plain TypeScript record, so it can be extended by a domain specialist (or replaced by a curated database / API) without touching the matching logic.
+The knowledge base is a plain, typed array, so it can be reviewed and extended by a domain specialist without changing the matching algorithm. Its limitations are explicit: it is **not** a regulatory allergen list and does not cover every regional naming convention.
 
 ---
 
@@ -281,13 +331,15 @@ The knowledge base is a plain TypeScript record, so it can be extended by a doma
 
 | Property | How it is achieved |
 | --- | --- |
-| **No image upload** | OCR runs in the user's browser (WebAssembly in a Web Worker); images are never sent to a server |
+| **No image upload** | OCR runs in the user's browser (WebAssembly in a Web Worker); images and camera frames are never sent to a server |
 | **No account, no tracking** | The app has no authentication, no cookies, no analytics scripts and no database |
 | **No secrets in the client** | The project requires no API keys or environment variables; there is nothing to leak |
 | **Reduced attack surface** | No API routes, no server-side request handling, no user-generated content stored |
 | **Safe rendering** | React escapes all recognised text; OCR output is rendered as text, never as HTML |
-| **Local file handling** | `FileReader` + Canvas only; object URLs and workers are terminated/released after use |
-| **Explicit medical framing** | The footer and result cards state that the tool does not replace professional medical advice |
+| **Local file handling** | `FileReader` + Canvas only; camera streams are stopped when the modal closes; workers are terminated/released after use |
+| **Local persistence only** | The allergen profile and at most 25 recent scans live in namespaced `localStorage`; they are not synced or shared, and “Forget saved list” / “Clear history” remove them |
+| **Camera permission on demand** | The camera is requested only after the user opens the camera dialog; a denied permission shows guidance and never blocks file upload |
+| **Explicit medical framing** | The footer, result cards and README state that the tool does not replace professional medical advice |
 
 Deployment hardening for production on a VPS: HTTPS only, HSTS, `Content-Security-Policy` allowing only the OCR CDN (or self-hosted assets), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`.
 
@@ -299,9 +351,17 @@ Deployment hardening for production on a VPS: HTTPS only, HSTS, `Content-Securit
 safefood/
 ├── app/                        # Next.js App Router (production application)
 │   ├── layout.tsx              # Root layout: metadata, Geist fonts via next/font
-│   ├── page.tsx                # The whole SafeFood UI + OCR + matching engine
+│   ├── page.tsx                # Landing page, scan lifecycle, result and history UI
 │   ├── globals.css             # Tailwind CSS 4 entry + base typography
-│   └── favicon.ico
+│   ├── favicon.ico
+│   ├── components/
+│   │   └── camera-capture-modal.tsx  # getUserMedia preview, capture and error states
+│   └── lib/
+│       ├── allergen-engine.ts  # Pure matching, synonym, negation and risk engine
+│       └── scan-storage.ts     # Corruption-safe localStorage profile + history
+├── tests/                      # Automated tests (node:test)
+│   ├── allergen-engine.test.mts
+│   └── scan-storage.test.mts
 ├── planner/                    # Design prototype (Vue 3 SFCs, not built)
 │   └── frontend/app/
 │       ├── app.vue             # Prototype shell + useHead metadata
@@ -334,9 +394,10 @@ safefood/
 | `Navbar` | Sticky header, desktop links, mobile drawer with `aria-expanded` |
 | `Hero` | Value proposition and trust bar |
 | `Features`, `HowItWorks` | Static content sections driven by typed constant arrays |
-| `preprocessImage`, `standardizeText` | Image and text preprocessing utilities |
-| `ALLERGEN_REGISTRY`, `CROSS_ALLERGY_MAP`, `DATA_SOURCES` | Knowledge base and reference sources |
-| `UploadDemo` | Form state, file validation, guarded OCR lifecycle (deadlines, cancellation, worker cleanup), matching, risk classification, fail-safe notices and result rendering |
+| `preprocessImage` | Decoding, contrast enhancement and JPEG re-encoding with timeouts |
+| `ScanResultCard`, `DetectedTextCard` | Warning / no-match / review states, full OCR text, copy and expand |
+| `HistoryEntryCard`, `ScanHistoryPanel` | Local scan history with verdict badges, match chips and deletion |
+| `UploadDemo` | Form state, allergen persistence, file validation, guarded OCR lifecycle (deadlines, cancellation, worker cleanup), matching, history writes and fail-safe notices |
 | `Footer` | Branding, medical disclaimer, dynamic copyright year |
 
 ---
@@ -374,13 +435,22 @@ npm run start
 
 The production server listens on <http://localhost:3000>.
 
+### Run the test suite
+
+```bash
+npm test
+```
+
+Runs 65 deterministic `node:test` cases for the allergen engine and storage layer. Node.js 24+ is required for native TypeScript execution; on older Node versions, use a TypeScript runner such as `tsx`.
+
 ### Try it
 
-1. Enter your allergens, e.g. `peanuts, lactose, gluten`.
-2. Upload a clear, well-lit photo of an ingredient label in **English or Russian**.
-3. Press **Scan Ingredients** and review the recognised text and the verdict.
+1. Enter your allergens, e.g. `peanuts, milk, gluten`. The list is saved in this browser.
+2. Upload a clear, well-lit photo of an ingredient label in **English or Russian**, or use **Use camera** on a phone or laptop with a webcam.
+3. Press **Scan Ingredients** and review the full recognised text (scroll, expand, or copy it) and the cautious result.
+4. Completed scans appear under **Recent scans**; delete individual entries or clear the history at any time.
 
-A synthetic test label is included at [`docs/sample-label.png`](docs/sample-label.png): it declares `wheat flour`, `milk powder`, `soy lecithin` and a `may contain traces of peanuts and nuts` statement, so the allergens `peanuts, milk, gluten` should yield a warning with a `medium` risk level.
+A synthetic test label is included at [`docs/sample-label.png`](docs/sample-label.png): it declares `wheat flour`, `milk powder`, `soy lecithin` and a `may contain traces of peanuts and nuts` statement, so the allergens `peanuts, milk, gluten` should yield a warning with declared and trace matches.
 
 > The first scan is slower (typically 5–20 s on a laptop, longer on a low-end phone) because the OCR language data must be downloaded and compiled. Later scans reuse the browser cache.
 
@@ -393,6 +463,7 @@ A synthetic test label is included at [`docs/sample-label.png`](docs/sample-labe
 | `dev` | `next dev` | Development server with hot reload |
 | `build` | `next build` | Optimised production build |
 | `start` | `next start` | Serve the production build |
+| `test` | `node --test "tests/**/*.test.mts"` | Run engine and storage unit tests |
 | `lint` | `eslint` | Static analysis with Next.js Core Web Vitals + TypeScript rules |
 
 ---
@@ -525,13 +596,17 @@ pm2 restart safefood
 ### Post-deployment checklist
 
 - [ ] The landing page renders on mobile and desktop; the mobile menu opens and closes.
-- [ ] A scan completes in the browser and shows recognised text plus a verdict.
-- [ ] Uploading a corrupted file shows an error card and **no** "Looks Safe!" verdict.
+- [ ] A scan completes in the browser, shows the full recognised text, and adds an entry to **Recent scans**.
+- [ ] The allergen profile survives a page reload, and **Forget saved list** removes it.
+- [ ] On HTTPS, **Use camera** requests permission, shows a preview, and capture fills the file field; denying permission shows guidance and still allows upload.
+- [ ] Uploading a corrupted or oversized file shows an error card and **no** result.
 - [ ] Pressing **Cancel** during a scan stops it, restores the Scan button and produces no verdict.
-- [ ] With the OCR CDN blocked, the page shows a clear OCR-load error after the timeout instead of a safe result.
+- [ ] With the OCR CDN blocked, the page shows a clear OCR-load error after the timeout instead of a result.
+- [ ] A label with no ingredient heading or an unknown allergen term shows **Manual check needed**, not a green result.
 - [ ] The OCR assets (Tesseract worker/WASM and `eng`/`rus` trained data) are reachable from the user's region. If a CDN is blocked or slow, self-host them with Tesseract.js `workerPath`, `corePath` and `langPath` options — this is strongly recommended for deployments in mainland China.
-- [ ] HTTPS is enabled (required for future camera access and good practice for health-adjacent tools).
+- [ ] HTTPS is enabled (required for camera access and good practice for health-adjacent tools).
 - [ ] Response headers include a Content-Security-Policy that allows the OCR asset origin.
+- [ ] `npm test`, `npx tsc --noEmit`, `npm run lint` and `npm run build` pass in CI.
 - [ ] You have confirmed the medical disclaimer is visible in the footer.
 
 ### Scaling notes
@@ -547,8 +622,12 @@ Because every scan happens on the user's device, the server only serves static a
 | Option | Where | Default | Effect |
 | --- | --- | --- | --- |
 | OCR languages | `app/page.tsx` → `createWorker(['eng', 'rus'])` | English + Russian | Add `'chi_sim'` / `'chi_tra'` for Chinese labels (downloads additional trained data) |
-| Allergen synonyms | `ALLERGEN_REGISTRY` | 8 families | Extend with new terms or languages |
-| Cross-reactivity rules | `CROSS_ALLERGY_MAP` | 3 mappings | Add clinically reviewed mappings |
+| Allergen families and synonyms | `ALLERGEN_FAMILIES` | 18 families | Extend with new terms, derived ingredients or languages |
+| Cross-reactivity rules | `crossReactive` on each family | 7 populated families | Add clinically reviewed mappings; they are always shown as “possible”, not confirmed |
+| Russian morphology | `RU_ENDINGS` + `stemRu` | Common noun/adjective endings | Tune for additional inflections; add cases to `tests/allergen-engine.test.mts` |
+| Non-dairy false positives | `PLANT_MILK_QUALIFIERS` + `isDairyFalsePositive` | Plant milks, cocoa/shea butter, cream of tartar, butter beans | Add product-specific exceptions after checking real labels |
+| Profile storage | `ALLERGEN_STORAGE_KEY` | `safefood:allergens:v1` | Rename only with a migration plan; the profile is also capped at 2,000 characters |
+| History storage | `HISTORY_STORAGE_KEY`, `HISTORY_LIMIT`, `HISTORY_TEXT_LIMIT` | `safefood:scan-history:v1`, 25 entries, 6,000 characters | Tune retention; older entries are trimmed automatically |
 | Contrast factor | `preprocessImage` (`contrast = 1.2`) | +20 % | Tune for different lighting conditions |
 | Scan timeouts | `IMAGE_PREP_TIMEOUT_MS`, `OCR_INIT_TIMEOUT_MS`, `OCR_RECOGNIZE_TIMEOUT_MS` | 20 s / 60 s / 90 s | Increase for slow devices or strict networks; the UI reports a clear error when a limit is reached |
 | Reference sources | `DATA_SOURCES` | FARE, Mayo Clinic, Anaphylaxis UK | Point to local-language authorities |
@@ -567,7 +646,12 @@ Because every scan happens on the user's device, the server only serves static a
 | First scan very slow | Language data (~several MB) is downloaded and compiled once | Expected; subsequent scans use the browser cache |
 | Poor recognition | Blurry, angled, reflective or very small label text | Use a straight, well-lit, high-resolution photo; crop to the ingredient block; increase the contrast factor |
 | Cyrillic or Latin text misread | OCR confusion between similar glyphs | Preprocessing already helps; a server-side OCR or vision model is on the roadmap |
-| Result says safe but an allergen is present | The matching layer only knows the terms in its knowledge base, and OCR may miss text | Treat the result as decision support, always read the label, and extend the knowledge base |
+| Result says “No match found” but an allergen is present | OCR may have missed the line, the term may be outside the dictionary, or the label may use an uncommon synonym | Treat it as “not found in the text we read”, not as safe. Re-photograph the full ingredient block; if the term is unknown, add it to `ALLERGEN_FAMILIES` and a test case |
+| “Manual check needed” appears | The ingredient heading was missing, or an allergen could not be expanded into known synonyms | Confirm the crop includes “Ingredients / Состав”, and check the unknown term manually. This state deliberately has no verdict |
+| Camera dialog says access was blocked | The browser denied camera permission, or the site is not on HTTPS/localhost | Allow camera permission for the site, or upload a photo instead. Camera access is never required for a scan |
+| Camera says it is unavailable or busy | No camera exists, another app is using it, or the device cannot provide a stream | Close the other app, switch cameras, or use the file upload. The error is shown without breaking the scan flow |
+| Saved allergens/history disappear | The browser is in private mode, site data was cleared, or storage is full | Persistence is optional; re-enter the list. History is capped at 25 entries and 6,000 characters per OCR text |
+| Test command fails on an older Node.js | `node:test` cannot execute `.mts` files without native type stripping | Use Node.js 24+, or run the tests through a TypeScript runner such as `tsx` |
 | Chinese labels are not recognised | Only `eng` and `rus` trained data is loaded | Add `chi_sim`/`chi_tra` to `createWorker` and self-host the language files |
 | 404 on assets behind a sub-path | Next.js is served from a sub-directory | Set `basePath` in `next.config.ts` and rebuild |
 | ESLint fails on a fresh clone | Dependencies not installed | Run `npm ci` before `npm run lint` |
@@ -581,27 +665,27 @@ SafeFood is an academic MVP. Its limitations are documented openly because they 
 **Limitations**
 
 1. **English and Russian OCR only** — Chinese, Japanese, Korean, Arabic and other scripts are not loaded yet.
-2. **Deterministic substring matching** — no lemmatisation, stemming, fuzzy matching or word-boundary logic; compound words and OCR typos can produce false negatives.
-3. **Small curated knowledge base** — 8 allergen families, not the full regulatory list of allergens in every jurisdiction (e.g. the EU-14, US FALCPA, China's GB 7718).
+2. **Curated dictionary matching, not full linguistic analysis** — the engine handles common plurals, Russian inflections, fuzzy user spellings and literal fallback, but unusual inflections, OCR typos inside words and highly technical synonyms can still be missed.
+3. **Small curated knowledge base** — 18 allergen families, not the full regulatory list of allergens in every jurisdiction (e.g. the EU-14, US FALCPA, China's GB 7718). Coverage depends on the aliases that have been added.
 4. **No barcode lookup** — the product must be photographed; packaged goods with an EAN/UPC could be resolved via Open Food Facts.
-5. **No persisted user profile** — allergens must be re-entered on each visit (a deliberate privacy trade-off).
-6. **No automated test suite yet** — failure paths and the matcher are verified manually.
+5. **Local-only profile and history** — data is intentionally stored in one browser, is not portable between devices, and is capped at 25 scans. Clearing site data removes it.
+6. **Automated tests cover the engine and storage only** — the React scan lifecycle, camera and browser interaction paths are verified manually and with a headless-browser smoke test, but are not yet part of the repository’s test suite.
 7. **Fixed timeouts** — 20 s for image preparation, 60 s for OCR initialisation and 90 s for recognition. Very slow devices or restrictive networks may need a retry, and the values are not user-configurable yet.
 8. **Prototype folder is not wired into the build** — `planner/` is a design artefact.
 
 **Roadmap**
 
 - [ ] Make OCR timeouts configurable and add a one-click retry inside the error card.
-- [ ] Add automated tests for the fail-safe paths (corrupt image, oversize file, empty OCR, timeout, cancellation).
+- [ ] Add Playwright end-to-end tests for the fail-safe paths (corrupt image, oversize file, empty OCR, timeout, cancellation), camera fallback and history persistence.
 - [ ] Move OCR to a server action / background service (or add a vision-language model) for difficult photos.
 - [ ] Barcode scanning + Open Food Facts integration as a faster, more reliable path.
-- [ ] Local persistence of the allergen profile (`localStorage`, opt-in) and shareable profiles.
+- [ ] Opt-in, exportable allergen profiles and a locally encrypted history for multi-device use.
 - [ ] Chinese (`chi_sim`) OCR and a Chinese-language UI, with the GB 7718 allergen list.
-- [ ] Fuzzy/lemmatised matching with per-term confidence and highlighted text regions on the image.
-- [ ] Unit tests (Vitest) for `standardizeText` and the matcher, plus Playwright end-to-end tests.
+- [ ] Improve fuzzy matching and per-term confidence, with highlighted text regions on the image.
+- [ ] Expand the knowledge base with a clinically reviewed EU-14 / FALCPA mapping and regional synonyms.
 - [ ] Self-hosted Tesseract assets and a strict Content-Security-Policy.
-- [ ] PWA support (installable, offline shell), camera capture, and a full WCAG 2.1 AA audit.
-- [ ] Component extraction from `page.tsx` and Storybook documentation.
+- [ ] PWA support (installable, offline shell) and a full WCAG 2.1 AA audit.
+- [ ] Extract the remaining landing-page sections into components and document them with Storybook.
 
 ---
 
@@ -612,13 +696,14 @@ This project demonstrates the following competencies, each traceable to code in 
 | Competency | Evidence in the repository |
 | --- | --- |
 | **Modern front-end engineering** | Next.js 16 App Router, React 19 hooks, TypeScript strict mode, Tailwind CSS 4 |
-| **Applied browser APIs** | FileReader, Canvas 2D pixel manipulation, Web Workers, WebAssembly, drag-and-drop events |
+| **Applied browser APIs** | FileReader, Canvas 2D pixel manipulation, Web Workers, WebAssembly, drag-and-drop events, `getUserMedia`, `localStorage`, Clipboard API |
 | **Applied OCR / lightweight ML** | Tesseract.js worker lifecycle, language packs, confidence-affecting preprocessing |
-| **Knowledge representation** | Typed dictionaries, synonym expansion, cross-reactivity rules, risk heuristics |
-| **Product thinking** | Narrow scope, no-account onboarding, transparent extracted text, linked authoritative sources |
-| **Accessibility (a11y)** | Landmarks, labelled inputs, keyboard-operable drop zone, visible focus rings, `aria-live`, `role="alert"` |
-| **Privacy-by-design** | Zero-upload architecture, no tracking, no secrets, minimal data collection |
-| **Fail-safe design** | Explicit error states, deadlines, abort signals, worker cleanup and no verdict on failure — health-adjacent UX that never guesses |
+| **Knowledge representation** | Typed allergen families, alias expansion, cross-reactivity rules, morphology, negation patterns and risk heuristics |
+| **Test engineering** | 65 deterministic `node:test` cases documenting safety-relevant matching and storage behaviour; tests run on native TypeScript |
+| **Product thinking** | Narrow scope, no-account onboarding, transparent OCR text, cautious outcomes, linked authoritative sources |
+| **Accessibility (a11y)** | Landmarks, labelled inputs, keyboard-operable drop zone, camera dialog focus handling, visible focus rings, `aria-live`, `role="alert"` |
+| **Privacy-by-design** | Zero-upload architecture, local-only storage, no tracking, no secrets, minimal data collection |
+| **Fail-safe design** | Explicit error states, deadlines, abort signals, worker cleanup, and no verdict on failure or an incomplete read — health-adjacent UX that never guesses |
 | **Software quality** | ESLint 9 flat config, strict TypeScript, typed result unions, dependency lockfile |
 | **Design iteration** | Vue 3 prototype in `planner/` documenting the evolution of the component structure |
 | **Deployment engineering** | Vercel-ready project, multi-stage Dockerfile, documented PM2/Nginx/HTTPS production setup |

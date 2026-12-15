@@ -1,6 +1,20 @@
 'use client';
 
 import React, { useState, useRef, useEffect, ChangeEvent } from 'react';
+import { analyzeLabel, type AllergenMatch, type LabelAnalysis, type RiskLevel } from './lib/allergen-engine';
+import {
+  addScanHistoryEntry,
+  clearAllergenProfile,
+  clearScanHistory,
+  createHistoryId,
+  loadAllergenProfile,
+  loadScanHistory,
+  removeScanHistoryEntry,
+  saveAllergenProfile,
+  type ScanHistoryEntry,
+  type StoredMatch,
+} from './lib/scan-storage';
+import CameraCaptureModal from './components/camera-capture-modal';
 
 // ─── Icons ────────────────────────────────────────────────────────────────────
 
@@ -16,6 +30,31 @@ function IconSparkles({ className = '' }: { className?: string }) {
   return (
     <svg className={className} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" aria-hidden="true">
       <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" />
+    </svg>
+  );
+}
+
+function IconCamera({ className = '' }: { className?: string }) {
+  return (
+    <svg className={className} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+    </svg>
+  );
+}
+
+function IconHistory({ className = '' }: { className?: string }) {
+  return (
+    <svg className={className} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function IconTrash({ className = '' }: { className?: string }) {
+  return (
+    <svg className={className} xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
     </svg>
   );
 }
@@ -177,7 +216,7 @@ function Hero() {
           <span className="text-green-500">Avoid Allergens.</span>
         </h1>
         <p className="mt-6 text-lg sm:text-xl text-gray-500 max-w-2xl mx-auto leading-relaxed">
-          Reliable allergen detection from labels. Scan product photos and eat safely.
+          Read an ingredient list with OCR and compare it with your allergen profile. Files never leave your device, and unclear reads are flagged instead of guessed.
         </p>
         <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-4">
           <a
@@ -197,7 +236,7 @@ function Hero() {
 
         {/* Trust Bar */}
         <div className="mt-12 flex flex-wrap justify-center gap-x-8 gap-y-3 text-sm text-gray-400 font-medium">
-          {['No account needed', '100% private', 'Fast results'].map((t) => (
+          {['No account needed', 'Photos stay local', 'Exact OCR text shown'].map((t) => (
             <span key={t} className="flex items-center gap-1.5">
               <IconCheck className="w-4 h-4 text-green-500" />
               {t}
@@ -214,21 +253,21 @@ function Hero() {
 const FEATURES = [
   {
     icon: <IconUpload className="w-6 h-6 text-green-500" />,
-    title: 'Upload Ingredient Photo',
+    title: 'Photo or built-in camera',
     description:
-      'Take a photo or upload an image of any product label. Our OCR engine reads the text precisely from the image.',
+      'Take a photo, use your camera, or upload an image. Text recognition runs in your browser, and you can review the exact OCR output.',
   },
   {
     icon: <IconSparkles className="w-6 h-6 text-green-500" />,
-    title: 'AI Ingredient Analysis',
+    title: 'Allergen-aware matching',
     description:
-      'Our AI cross-references every ingredient with your personal allergy profile to flag potential risks.',
+      'Checks recognised ingredients against your list, including plurals, synonyms, trace statements, and possible cross-reactions.',
   },
   {
     icon: <IconBell className="w-6 h-6 text-green-500" />,
-    title: 'Accurate Allergy Alert',
+    title: 'Cautious, clear alerts',
     description:
-      'Get a clear green or red result in seconds. Know exactly which ingredient triggered the warning.',
+      'Each scan ends as a match, no match in the recognised text, or a manual-check request. A failed or partial read never becomes a green result.',
   },
 ];
 
@@ -239,10 +278,10 @@ function Features() {
         <div className="text-center mb-12">
           <p className="text-xs font-semibold uppercase tracking-widest text-green-500 mb-2">Features</p>
           <h2 id="features-heading" className="text-3xl sm:text-4xl font-bold text-gray-900">
-            Eat sustainably and safely
+            Check labels with more context
           </h2>
           <p className="mt-3 text-gray-500 max-w-xl mx-auto">
-            Simple, fast, and accurate. No complicated setup required.
+            Simple, private, and cautious. No account or setup required.
           </p>
         </div>
 
@@ -280,8 +319,9 @@ const STEPS = [
   },
   {
     number: '03',
-    title: 'Get Your Safety Result',
-    description: 'Receive a clear Safe or Warning result in seconds, with the exact ingredient highlighted.',
+    title: 'Review the match',
+    description:
+      'See declared ingredients, trace mentions, and possible cross-reactions. If the text cannot be read, you get an explicit error, not a verdict.',
   },
 ];
 
@@ -295,7 +335,7 @@ function HowItWorks() {
             Three simple steps
           </h2>
           <p className="mt-3 text-gray-500 max-w-xl mx-auto">
-            From scan to result in under 10 seconds.
+            A scan usually takes a few seconds, depending on your device and the photo.
           </p>
         </div>
 
@@ -324,34 +364,8 @@ import { createWorker } from 'tesseract.js';
 
 // ─── Constants & Utils ───────────────────────────────────────────────────────
 
-const ALLERGEN_REGISTRY: Record<string, string[]> = {
-  'milk': ['moloko', 'lactose', 'whey', 'casein', 'cream', 'butter', 'молоко', 'лактоза', 'сыворотка', 'казеин', 'сливки', 'масло'],
-  'peanut': ['araсhis', 'groundnut', 'арахис', 'земляной орех'],
-  'gluten': ['wheat', 'barley', 'rye', 'pshenitsa', 'yachmen', 'rozh', 'пшеница', 'ячмень', 'рожь', 'клейковина'],
-  'soy': ['soya', 'lecithin', 'соя', 'лецитин'],
-  'egg': ['albumen', 'yolk', 'yaits', 'яйцо', 'белок', 'желток'],
-  'fish': ['rib', 'рыба'],
-  'nuts': ['almond', 'hazelnut', 'walnut', 'cashew', 'pecan', 'pistachio', 'миндаль', 'фундук', 'грецкий орех', 'кешью', 'пекан', 'фисташка'],
-  'lactose': ['milk', 'whey', 'casein', 'cream', 'лактоза', 'молоко', 'сыворотка'],
-};
-
-const CROSS_ALLERGY_MAP: Record<string, string[]> = {
-  'peanut': ['soy', 'peas', 'lentils', 'beans', 'legumes', 'соя', 'горох', 'чечевица', 'фасоль', 'бобовые'],
-  'milk': ['beef', 'говядина'],
-  'latex': ['banana', 'avocado', 'kiwi', 'chestnut', 'банан', 'авокадо', 'киви', 'каштан'],
-};
-
-/**
- * Standardizes text by converting to lowercase, removing extra symbols,
- * and normalizing whitespace.
- */
-function standardizeText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\w\sа-яё]/gi, ' ') // Keep alphanumeric and spaces (including Cyrillic)
-    .replace(/\s+/g, ' ')         // Normalize multiple spaces
-    .trim();
-}
+// Matching rules, synonyms and cross-reactivity live in `lib/allergen-engine.ts`
+// so they can be tested independently from the UI.
 
 // ─── Scan safety limits ──────────────────────────────────────────────────────
 
@@ -423,6 +437,12 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, code: ScanFailur
       },
     );
   });
+}
+
+function hasAllergenTerms(value: string): boolean {
+  return value
+    .split(/[,;\n]+|\s+(?:and|&|и)\s+/i)
+    .some((term) => term.trim().length > 0);
 }
 
 function validateImageFile(file: File): ScanNotice | null {
@@ -622,13 +642,32 @@ const DATA_SOURCES = [
 ];
 
 interface ScanResultExtended {
-  status: 'safe' | 'warning';
-  riskLevel?: 'high' | 'medium' | 'low';
-  matchedIngredients: string[];
+  /** `review` means the reading was incomplete: never displayed as safe. */
+  status: 'safe' | 'warning' | 'review';
+  analysis: LabelAnalysis;
   sources: { name: string; url: string }[];
 }
 
 type ScanResult = ScanResultExtended | null;
+
+const RESOLUTION_VIA_LABEL: Record<string, string> = {
+  name: 'recognised name',
+  synonym: 'matched a known synonym',
+  plural: 'matched a plural form',
+  fuzzy: 'matched a close spelling',
+  literal: 'not in dictionary — exact word only',
+};
+
+function toStoredMatches(matches: AllergenMatch[]): StoredMatch[] {
+  return matches.map(({ familyLabel, matchedTerm, source, riskLevel, confidence, snippet }) => ({
+    familyLabel,
+    matchedTerm,
+    source,
+    riskLevel,
+    confidence,
+    snippet,
+  }));
+}
 
 const SCAN_STAGE_INFO: Record<Exclude<ScanStage, 'idle'>, { title: string; detail: string }> = {
   preparing: {
@@ -711,6 +750,473 @@ function ScanNoticeCard({ notice, onDismiss }: { notice: ScanNotice; onDismiss: 
   );
 }
 
+const RISK_BADGE: Record<RiskLevel, { label: string; className: string }> = {
+  high: { label: 'High risk', className: 'bg-red-200 text-red-800' },
+  medium: { label: 'Trace risk', className: 'bg-orange-200 text-orange-800' },
+  low: { label: 'Possible cross-reaction', className: 'bg-yellow-200 text-yellow-900' },
+};
+
+const MATCH_SOURCE: Record<AllergenMatch['source'], { label: string; className: string }> = {
+  ingredients: {
+    label: 'Declared ingredient',
+    className: 'border-red-200 bg-red-100 text-red-700',
+  },
+  traces: {
+    label: 'May contain / traces',
+    className: 'border-amber-200 bg-amber-100 text-amber-800',
+  },
+  'cross-reaction': {
+    label: 'Possible cross-reaction',
+    className: 'border-yellow-200 bg-yellow-100 text-yellow-800',
+  },
+};
+
+function RiskBadge({ riskLevel }: { riskLevel: RiskLevel | null }) {
+  if (!riskLevel) return null;
+  const info = RISK_BADGE[riskLevel];
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${info.className}`}>
+      {info.label}
+    </span>
+  );
+}
+
+function AllergenInterpretation({ analysis }: { analysis: LabelAnalysis }) {
+  if (analysis.resolutions.length === 0) return null;
+
+  return (
+    <details className="mt-4 rounded-lg border border-gray-200 bg-white/70 px-3 py-2">
+      <summary className="cursor-pointer rounded text-xs font-semibold text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500">
+        How we read your allergen list ({analysis.checkedAllergens})
+      </summary>
+      <ul className="mt-2 space-y-1.5">
+        {analysis.resolutions.map((resolution, index) => (
+          <li key={`${resolution.familyKey}-${index}`} className="text-[11px] leading-relaxed text-gray-600">
+            <span className="font-medium text-gray-800">&ldquo;{resolution.input}&rdquo;</span>
+            {' → '}
+            <span>{resolution.familyLabel}</span>
+            <span className="text-gray-400"> ({RESOLUTION_VIA_LABEL[resolution.matchedVia]})</span>
+            {resolution.crossReactive.length > 0 && (
+              <span className="mt-0.5 block text-gray-400">
+                Cross-reactions checked: {resolution.crossReactive.slice(0, 6).join(', ')}
+                {resolution.crossReactive.length > 6 ? '…' : ''}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function UnknownTermsNote({ terms }: { terms: string[] }) {
+  if (terms.length === 0) return null;
+
+  return (
+    <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+      <p className="text-[10px] font-bold uppercase tracking-wide text-amber-800">
+        Not in our dictionary
+      </p>
+      <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800">
+        {terms.map((term) => `“${term}”`).join(', ')} {terms.length === 1 ? 'was' : 'were'} searched
+        as an exact word because no synonym or cross-reaction list is known. Check the label for
+        related ingredient names as well.
+      </p>
+    </div>
+  );
+}
+
+function NegatedMentions({ matches }: { matches: AllergenMatch[] }) {
+  if (matches.length === 0) return null;
+
+  const unique = Array.from(
+    new Map(matches.map((match) => [`${match.familyKey}|${match.matchedTerm}`, match])).values(),
+  );
+
+  return (
+    <div className="mt-3 rounded-lg border border-green-200 bg-white/70 px-3 py-2">
+      <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">Mentioned as absent</p>
+      <p className="mt-0.5 text-[11px] leading-relaxed text-gray-600">
+        The label uses a &ldquo;free from&rdquo; statement for{' '}
+        {unique.map((match) => `“${match.matchedTerm}”`).join(', ')}. These mentions were not
+        counted as a match.
+      </p>
+    </div>
+  );
+}
+
+function ResultSources({ sources }: { sources: { name: string; url: string }[] }) {
+  return (
+    <div className="mt-4 border-t border-gray-200/80 pt-3">
+      <p className="text-[10px] font-bold uppercase tracking-tighter text-gray-500">Reference sources</p>
+      <div className="mt-1 flex flex-wrap gap-2">
+        {sources.map((source) => (
+          <a
+            key={source.url}
+            href={source.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[10px] text-gray-500 hover:text-gray-800 hover:underline"
+          >
+            {source.name}
+          </a>
+        ))}
+      </div>
+      <p className="mt-2 text-[10px] leading-relaxed text-gray-500">
+        This tool does not replace professional medical advice. Recipes and labelling change:
+        always confirm with the package or the manufacturer, and follow your allergy action plan.
+      </p>
+    </div>
+  );
+}
+
+function MatchRow({ match }: { match: AllergenMatch }) {
+  const source = MATCH_SOURCE[match.source];
+
+  return (
+    <li className="rounded-lg border border-red-200 bg-white/75 p-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs font-semibold text-gray-900">{match.familyLabel}</span>
+        <span className="text-[11px] text-gray-500">found &ldquo;{match.matchedTerm}&rdquo;</span>
+        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${source.className}`}>
+          {source.label}
+        </span>
+        {match.confidence === 'possible' && (
+          <span className="rounded border border-yellow-200 bg-yellow-50 px-1.5 py-0.5 text-[10px] font-medium text-yellow-800">
+            possible, not confirmed
+          </span>
+        )}
+      </div>
+      {match.snippet && (
+        <p className="mt-1 text-[11px] italic leading-relaxed text-gray-600">{match.snippet}</p>
+      )}
+    </li>
+  );
+}
+
+function DetectedTextCard({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+
+  const handleCopy = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('error');
+    }
+    window.setTimeout(() => setCopyStatus('idle'), 2000);
+  };
+
+  return (
+    <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+          Detected text <span className="font-normal normal-case text-gray-400">({text.trim().length} characters)</span>
+        </p>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="rounded px-2 py-1 text-[11px] font-medium text-gray-600 hover:bg-white hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+          >
+            {copyStatus === 'copied' ? 'Copied' : copyStatus === 'error' ? 'Copy failed' : 'Copy text'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((current) => !current)}
+            aria-expanded={expanded}
+            className="rounded px-2 py-1 text-[11px] font-medium text-green-700 hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+          >
+            {expanded ? 'Collapse' : 'Expand'}
+          </button>
+        </div>
+      </div>
+
+      <div className={`mt-2 rounded border border-gray-200 bg-white ${expanded ? '' : 'max-h-36 overflow-y-auto'}`}>
+        <p className="whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-gray-700">
+          {text.trim()}
+        </p>
+      </div>
+      <p className="mt-1 text-[10px] text-gray-400">
+        Exact OCR output — scroll or expand to review every line.
+      </p>
+    </div>
+  );
+}
+
+function ScanResultCard({ result }: { result: ScanResultExtended }) {
+  const { analysis, sources, status } = result;
+
+  if (status === 'warning') {
+    const description =
+      analysis.riskLevel === 'high'
+        ? 'A matching ingredient is declared in the ingredient list.'
+        : analysis.riskLevel === 'medium'
+          ? 'A matching allergen appears only in a “may contain” or trace statement.'
+          : 'A related food was found. It is not the same allergen, but it may cross-react or share production lines. Ask your allergist before relying on it.';
+
+    return (
+      <div role="alert" aria-live="assertive" className="rounded-lg border border-red-300 bg-red-50 p-5 ring-2 ring-red-300">
+        <div className="flex items-start gap-4">
+          <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-100">
+            <IconWarning className="h-5 w-5 text-red-700" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-red-900">
+                {analysis.riskLevel === 'low' ? 'Possible cross-reaction' : 'Allergen found'}
+              </p>
+              <RiskBadge riskLevel={analysis.riskLevel} />
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-red-800">{description}</p>
+
+            <ul className="mt-3 space-y-2">
+              {analysis.matches.map((match, index) => (
+                <MatchRow key={`${match.familyKey}-${match.source}-${match.matchedTerm}-${index}`} match={match} />
+              ))}
+            </ul>
+
+            {analysis.matches.some((match) => match.confidence === 'possible') && (
+              <p className="mt-3 text-[11px] leading-relaxed text-red-800">
+                Cross-reactive foods are marked as possible, not confirmed. Ask your allergist whether
+                you need to avoid them.
+              </p>
+            )}
+
+            <UnknownTermsNote terms={analysis.unknownTerms} />
+            {analysis.coverage === 'partial' && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
+                We found a match, but no clear ingredient-list heading. The result is based on the text
+                that was successfully read.
+              </p>
+            )}
+
+            <AllergenInterpretation analysis={analysis} />
+            <ResultSources sources={sources} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'safe') {
+    return (
+      <div role="status" aria-live="polite" className="rounded-lg border border-green-300 bg-green-50 p-5 ring-2 ring-green-300">
+        <div className="flex items-start gap-4">
+          <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-green-200 bg-green-100">
+            <IconCheck className="h-5 w-5 text-green-700" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-green-900">No match found in the text we read</p>
+              <span className="rounded-full bg-green-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-green-800">
+                Text only
+              </span>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-green-800">
+              None of the allergens in your list were found in the ingredient text recognised from this
+              photo.
+            </p>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-green-700">
+              This is not a guarantee of safety. OCR can miss or misread text, recipes change, and
+              &ldquo;may contain&rdquo; statements may be elsewhere on the package. Always check the
+              label yourself and contact the manufacturer if you are unsure.
+            </p>
+
+            <NegatedMentions matches={analysis.negatedMatches} />
+            <AllergenInterpretation analysis={analysis} />
+            <ResultSources sources={sources} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const reasons: string[] = [];
+  if (!analysis.ingredientSectionFound) {
+    reasons.push('We could not find an “Ingredients” heading. The photo may be cropped, or the OCR may have missed part of the list.');
+  }
+  if (analysis.unknownTerms.length > 0) {
+    reasons.push(`We could not expand ${analysis.unknownTerms.map((term) => `“${term}”`).join(', ')} into synonyms or cross-reactions.`);
+  }
+  if (reasons.length === 0) {
+    reasons.push('The reading was incomplete, so the app cannot confirm the full ingredient list.');
+  }
+
+  return (
+    <div role="status" aria-live="polite" className="rounded-lg border border-amber-300 bg-amber-50 p-5 ring-2 ring-amber-200">
+      <div className="flex items-start gap-4">
+        <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-100">
+          <IconBell className="h-5 w-5 text-amber-700" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-amber-900">Manual check needed — no verdict</p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-800">
+            We cannot confirm this label, so the app is not showing a safe result.
+          </p>
+          <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-amber-800">
+            {reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[11px] leading-relaxed text-amber-800">
+            Try a closer, well-lit photo of the complete ingredient block — or read the packaging
+            yourself. Do not rely on this scan as a safety check.
+          </p>
+
+          <UnknownTermsNote terms={analysis.unknownTerms} />
+          <AllergenInterpretation analysis={analysis} />
+          <ResultSources sources={sources} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const HISTORY_VERDICT = {
+  safe: { label: 'No match found', className: 'border-green-200 bg-green-100 text-green-800' },
+  warning: { label: 'Allergen found', className: 'border-red-200 bg-red-100 text-red-800' },
+  review: { label: 'Manual check', className: 'border-amber-200 bg-amber-100 text-amber-800' },
+} as const;
+
+function HistoryEntryCard({
+  entry,
+  onRemove,
+}: {
+  entry: ScanHistoryEntry;
+  onRemove: (id: string) => void;
+}) {
+  const verdict = HISTORY_VERDICT[entry.verdict];
+  const date = new Date(entry.createdAt).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  const chips = Array.from(
+    new Map(entry.matches.map((match) => [`${match.familyLabel}|${match.matchedTerm}`, match])).values(),
+  );
+
+  return (
+    <li className="rounded-lg border border-gray-200 bg-white p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${verdict.className}`}>
+              {verdict.label}
+            </span>
+            {entry.verdict === 'warning' && entry.riskLevel && (
+              <RiskBadge riskLevel={entry.riskLevel} />
+            )}
+          </div>
+          <p className="mt-1.5 truncate text-xs font-medium text-gray-800" title={entry.fileName || 'Camera photo'}>
+            {entry.fileName || 'Camera photo'}
+          </p>
+          <p className="text-[11px] text-gray-400">{date}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onRemove(entry.id)}
+          aria-label={`Delete scan from ${date}`}
+          className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+        >
+          <IconTrash className="h-4 w-4" />
+        </button>
+      </div>
+
+      <p className="mt-2 text-[11px] leading-relaxed text-gray-500">
+        <span className="font-medium text-gray-600">Allergens:</span> {entry.allergens || '—'}
+      </p>
+
+      {chips.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {chips.map((match, index) => (
+            <span
+              key={`${match.familyLabel}-${match.matchedTerm}-${index}`}
+              className="rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[10px] text-gray-600"
+            >
+              {match.familyLabel}: {match.matchedTerm}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {entry.unknownTerms.length > 0 && (
+        <p className="mt-1.5 text-[10px] leading-relaxed text-amber-700">
+          Not expanded: {entry.unknownTerms.join(', ')}
+        </p>
+      )}
+
+      {entry.text && (
+        <details className="mt-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5">
+          <summary className="cursor-pointer text-[11px] font-medium text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500">
+            Recognised text
+          </summary>
+          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-gray-600">
+            {entry.text}
+          </pre>
+        </details>
+      )}
+    </li>
+  );
+}
+
+function ScanHistoryPanel({
+  entries,
+  loaded,
+  onRemove,
+  onClear,
+}: {
+  entries: ScanHistoryEntry[];
+  loaded: boolean;
+  onRemove: (id: string) => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="mt-10 border-t border-gray-200 pt-8">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <IconHistory className="h-4 w-4 text-green-600" />
+            <h3 className="text-base font-semibold text-gray-900">Recent scans</h3>
+          </div>
+          <p className="mt-1 text-xs text-gray-500">
+            Saved only in this browser. Nothing is uploaded or shared.
+          </p>
+        </div>
+        {entries.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm('Delete all saved scans from this browser?')) onClear();
+            }}
+            className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+          >
+            Clear history
+          </button>
+        )}
+      </div>
+
+      {!loaded ? (
+        <p className="mt-4 text-xs text-gray-400">Loading saved scans…</p>
+      ) : entries.length === 0 ? (
+        <div className="mt-4 rounded-lg border border-dashed border-gray-300 bg-[#F9FAFB] p-5 text-center">
+          <p className="text-sm font-medium text-gray-600">No scans yet</p>
+          <p className="mt-1 text-xs text-gray-400">
+            Completed scans will appear here, together with the recognised text.
+          </p>
+        </div>
+      ) : (
+        <ul className="mt-4 grid gap-3 md:grid-cols-2">
+          {entries.map((entry) => (
+            <HistoryEntryCard key={entry.id} entry={entry} onRemove={onRemove} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function UploadDemo() {
   const [allergens, setAllergens] = useState('');
   const [fileName, setFileName] = useState('');
@@ -722,6 +1228,10 @@ function UploadDemo() {
   const [notice, setNotice] = useState<ScanNotice | null>(null);
   const [stage, setStage] = useState<ScanStage>('idle');
   const [elapsed, setElapsed] = useState(0);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [history, setHistory] = useState<ScanHistoryEntry[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const workerRef = useRef<OcrWorker | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -746,6 +1256,26 @@ function UploadDemo() {
       if (worker) void terminateWorkerQuietly(worker);
     };
   }, []);
+
+  // Restore the allergen profile and scan history from this browser.
+  useEffect(() => {
+    const savedAllergens = loadAllergenProfile();
+    if (savedAllergens) setAllergens(savedAllergens);
+    setProfileLoaded(true);
+
+    setHistory(loadScanHistory());
+    setHistoryLoaded(true);
+  }, []);
+
+  // Persist the allergen list so a reload does not lose it.
+  useEffect(() => {
+    if (!profileLoaded) return;
+    if (allergens.trim()) {
+      saveAllergenProfile(allergens);
+    } else {
+      clearAllergenProfile();
+    }
+  }, [allergens, profileLoaded]);
 
   const handleFile = (file: File) => {
     if (isScanning) return;
@@ -787,6 +1317,20 @@ function UploadDemo() {
     setResult(null);
   };
 
+  const handleForgetAllergens = () => {
+    setAllergens('');
+    clearAllergenProfile();
+    setResult(null);
+  };
+
+  const handleRemoveHistory = (id: string) => {
+    setHistory(removeScanHistoryEntry(id));
+  };
+
+  const handleClearHistory = () => {
+    setHistory(clearScanHistory());
+  };
+
   const handleCancel = () => {
     if (!isScanning) return;
 
@@ -811,7 +1355,7 @@ function UploadDemo() {
   };
 
   const handleScan = async () => {
-    if (!allergens.trim() || !uploadedFile || isScanning) return;
+    if (!hasAllergenTerms(allergens) || !uploadedFile || isScanning) return;
 
     const runId = ++runIdRef.current;
     const controller = new AbortController();
@@ -894,66 +1438,29 @@ function UploadDemo() {
         return;
       }
 
-      const standardIngredients = standardizeText(text);
-      const userAllergenList = allergens.split(',').map(a => a.trim().toLowerCase()).filter(Boolean);
+      const analysis = analyzeLabel(text, allergens);
+      const status: ScanResultExtended['status'] =
+        analysis.status === 'match' ? 'warning' : analysis.status === 'no-match' ? 'safe' : 'review';
 
-      // Expand user allergens with synonyms and cross-allergies
-      const expandedTargetList = new Set<string>();
-      userAllergenList.forEach(allergen => {
-        expandedTargetList.add(allergen);
-
-        // Add synonyms
-        if (ALLERGEN_REGISTRY[allergen]) {
-          ALLERGEN_REGISTRY[allergen].forEach(s => expandedTargetList.add(s));
-        }
-
-        // Add cross-allergies
-        if (CROSS_ALLERGY_MAP[allergen]) {
-          CROSS_ALLERGY_MAP[allergen].forEach(c => expandedTargetList.add(c));
-        }
+      setResult({
+        status,
+        analysis,
+        sources: DATA_SOURCES,
       });
 
-      // Check for any matches against the standardized text
-      const matched: string[] = [];
-      Array.from(expandedTargetList).forEach(target => {
-        if (standardIngredients.includes(target)) {
-          matched.push(target);
-        }
-      });
-
-      if (matched.length > 0) {
-        // Simple risk level logic:
-        // If matches occur after "traces" or "may contain", it's medium.
-        // Otherwise it's high if it's in the main list.
-        const traceKeywords = ['traces', 'may contain', 'под кодом', 'может содержать', 'следы'];
-        const lowerText = text.toLowerCase();
-
-        let riskLevel: 'high' | 'medium' | 'low' = 'high';
-
-        const hasTraceContext = traceKeywords.some(keyword => {
-          if (lowerText.includes(keyword)) {
-            // Find if any matched allergen appears after this keyword
-            const keywordIndex = lowerText.indexOf(keyword);
-            return matched.some(m => lowerText.indexOf(m, keywordIndex) !== -1);
-          }
-          return false;
-        });
-
-        if (hasTraceContext) riskLevel = 'medium';
-
-        setResult({
-          status: 'warning',
-          riskLevel,
-          matchedIngredients: matched,
-          sources: DATA_SOURCES
-        });
-      } else {
-        setResult({
-          status: 'safe',
-          matchedIngredients: [],
-          sources: DATA_SOURCES
-        });
-      }
+      const historyEntry: ScanHistoryEntry = {
+        id: createHistoryId(),
+        createdAt: Date.now(),
+        fileName: fileName || uploadedFile.name || 'Camera photo',
+        allergens: allergens.trim(),
+        verdict: status,
+        riskLevel: analysis.riskLevel,
+        matches: toStoredMatches(analysis.matches),
+        text: text.trim(),
+        ingredientSectionFound: analysis.ingredientSectionFound,
+        unknownTerms: analysis.unknownTerms,
+      };
+      setHistory(addScanHistoryEntry(historyEntry));
     } catch (error) {
       if (error instanceof ScanCancelled || !isCurrent()) return;
 
@@ -986,7 +1493,7 @@ function UploadDemo() {
             Scan a product right now
           </h2>
           <p className="mt-3 text-gray-500 max-w-xl mx-auto">
-            Enter your allergens, upload a label photo, and get your result accurately.
+            Enter your allergens, add a label photo, and compare it with the text we can read.
           </p>
         </div>
 
@@ -995,9 +1502,20 @@ function UploadDemo() {
           <div className="space-y-5">
             {/* Allergens Input */}
             <div>
-              <label htmlFor="demo-allergens" className="block text-sm font-medium text-gray-700 mb-1.5">
-                Your allergens
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label htmlFor="demo-allergens" className="block text-sm font-medium text-gray-700">
+                  Your allergens
+                </label>
+                {profileLoaded && allergens.trim() !== '' && !isScanning && (
+                  <button
+                    type="button"
+                    onClick={handleForgetAllergens}
+                    className="rounded text-[11px] text-gray-400 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                  >
+                    Forget saved list
+                  </button>
+                )}
+              </div>
               <input
                 id="demo-allergens"
                 type="text"
@@ -1009,15 +1527,26 @@ function UploadDemo() {
                 aria-describedby="allergens-hint"
               />
               <p id="allergens-hint" className="mt-1 text-xs text-gray-400">
-                Separate multiple allergens with commas.
+                Separate multiple allergens with commas. Your list is saved only in this browser.
               </p>
             </div>
 
             {/* File Upload */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                Product label image
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="block text-sm font-medium text-gray-700">
+                  Product label image
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setCameraOpen(true)}
+                  disabled={isScanning}
+                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:border-green-400 hover:text-green-700 disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+                >
+                  <IconCamera className="h-4 w-4" />
+                  Use camera
+                </button>
+              </div>
               <div
                 role="button"
                 tabIndex={isScanning ? -1 : 0}
@@ -1077,7 +1606,7 @@ function UploadDemo() {
               <button
                 type="button"
                 onClick={handleScan}
-                disabled={!allergens.trim() || !uploadedFile || isScanning}
+                disabled={!hasAllergenTerms(allergens) || !uploadedFile || isScanning}
                 className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-green-500 text-white font-semibold rounded-lg hover:bg-green-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2"
                 aria-busy={isScanning}
               >
@@ -1107,20 +1636,13 @@ function UploadDemo() {
 
             {isScanning && <ScanProgressCard stage={stage} elapsed={elapsed} />}
 
-            {extractedIngredients && !isScanning && (
-              <div className="mt-4 p-3 bg-gray-50 border border-gray-200 rounded-lg">
-                <p className="text-[10px] font-semibold uppercase text-gray-400 mb-1 tracking-wider">Detected Text</p>
-                <p className="text-xs text-gray-600 line-clamp-3 leading-relaxed italic">
-                  &ldquo;{extractedIngredients}&rdquo;
-                </p>
-              </div>
-            )}
+            {extractedIngredients && !isScanning && <DetectedTextCard text={extractedIngredients} />}
           </div>
 
           {/* Results Panel */}
           <div className="space-y-4" aria-busy={isScanning}>
             <p className="text-sm font-medium text-gray-500 uppercase tracking-widest">
-              {isScanning || notice ? 'Scan status' : 'Result preview'}
+              {isScanning || notice ? 'Scan status' : result ? 'Result' : 'Result preview'}
             </p>
 
             {isScanning ? (
@@ -1141,109 +1663,36 @@ function UploadDemo() {
               </div>
             ) : notice ? (
               <ScanNoticeCard notice={notice} onDismiss={() => setNotice(null)} />
+            ) : result ? (
+              <ScanResultCard result={result} />
             ) : (
-              <>
-                {/* Safe result, or a dimmed preview before the first scan */}
-                {(result?.status === 'safe' || !result) && (
-                  <div
-                    className={`border rounded-lg p-5 flex items-start gap-4 transition-all ${result?.status === 'safe'
-                      ? 'border-green-300 bg-green-50 ring-2 ring-green-300'
-                      : 'border-gray-200 bg-[#F9FAFB] opacity-60'
-                      }`}
-                    role={result?.status === 'safe' ? 'alert' : undefined}
-                    aria-live="polite"
-                  >
-                    <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-green-100 rounded-lg border border-green-200">
-                      <IconCheck className="w-5 h-5 text-green-600" />
-                    </div>
-                    <div className="flex-1">
-                      <p className="text-sm font-semibold text-green-800">Looks Safe!</p>
-                      <p className="text-xs text-green-600 mt-0.5">
-                        No allergens from your list were detected in this product.
-                      </p>
-                      {result?.status === 'safe' && result.sources.length > 0 && (
-                        <div className="mt-3 pt-3 border-t border-green-200">
-                          <p className="text-[10px] font-bold text-green-700 uppercase tracking-tighter">Sources</p>
-                          <div className="mt-1 flex flex-wrap gap-2">
-                            {result.sources.map(s => (
-                              <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="text-[10px] text-green-600 hover:underline">
-                                {s.name}
-                              </a>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Warning result, or a dimmed preview before the first scan */}
-                {(result?.status === 'warning' || !result) && (
-                  <div
-                    className={`border rounded-lg p-5 flex items-start gap-4 transition-all ${result?.status === 'warning'
-                      ? 'border-red-300 bg-red-50 ring-2 ring-red-300'
-                      : 'border-gray-200 bg-[#F9FAFB] opacity-60'
-                      }`}
-                    role={result?.status === 'warning' ? 'alert' : undefined}
-                    aria-live="polite"
-                  >
-                    <div className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-red-100 rounded-lg border border-red-200">
-                      <IconWarning className="w-5 h-5 text-red-700" />
-                    </div>
-                    <div className="flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-semibold text-red-800">Allergen Detected!</p>
-                        {result?.status === 'warning' && (
-                          <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-full ${result.riskLevel === 'high' ? 'bg-red-200 text-red-800' :
-                            result.riskLevel === 'medium' ? 'bg-orange-200 text-orange-800' :
-                              'bg-yellow-200 text-yellow-800'
-                            }`}>
-                            {result.riskLevel} risk
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-red-700 mt-0.5">
-                        This product may contain ingredients that match your allergy list.
-                      </p>
-
-                      {result?.status === 'warning' && (
-                        <>
-                          <div className="mt-3">
-                            <p className="text-[10px] font-bold text-red-700 uppercase tracking-tighter">Detected Ingredients</p>
-                            <div className="mt-1 flex flex-wrap gap-1.5">
-                              {result.matchedIngredients.map(ing => (
-                                <span key={ing} className="px-2 py-0.5 bg-red-100 border border-red-200 text-red-700 rounded text-[10px] font-medium">
-                                  {ing}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="mt-3 pt-3 border-t border-red-200">
-                            <p className="text-[10px] font-bold text-red-700 uppercase tracking-tighter">Sources & Guidance</p>
-                            <div className="mt-1 flex flex-wrap gap-2">
-                              {result.sources.map(s => (
-                                <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="text-[10px] text-red-600 hover:underline">
-                                  {s.name}
-                                </a>
-                              ))}
-                            </div>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {!result && (
-                  <p className="text-xs text-gray-400 text-center pt-2">
-                    Enter your allergens above and click Scan to see a result.
-                  </p>
-                )}
-              </>
+              <div className="rounded-lg border border-gray-200 bg-[#F9FAFB] p-6 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-green-200 bg-green-50">
+                  <IconShield className="h-6 w-6 text-green-600" />
+                </div>
+                <p className="mt-3 text-sm font-semibold text-gray-800">Your result will appear here</p>
+                <p className="mt-1 text-xs leading-relaxed text-gray-500">
+                  We compare the recognised ingredient list with your allergens and explain every
+                  match. If the label cannot be read, you will get a clear message instead of a
+                  guessed result.
+                </p>
+              </div>
             )}
           </div>
         </div>
+
+        <ScanHistoryPanel
+          entries={history}
+          loaded={historyLoaded}
+          onRemove={handleRemoveHistory}
+          onClear={handleClearHistory}
+        />
+
+        <CameraCaptureModal
+          open={cameraOpen}
+          onClose={() => setCameraOpen(false)}
+          onCapture={handleFile}
+        />
       </div>
     </section>
   );
@@ -1264,7 +1713,7 @@ function Footer() {
               </span>
             </div>
             <p className="text-sm text-gray-400 leading-relaxed max-w-sm">
-              AI-powered safety for people with food allergies. Fast, private, and accurate.
+              Private, browser-based label checks for people with food allergies. OCR can miss text, so always confirm the package and follow your allergy plan.
             </p>
           </div>
         </div>
